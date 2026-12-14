@@ -10,7 +10,7 @@ services:
       - key: PYTHONUNBUFFERED
         value: "1"
       - key: PRIMARY_LLM_PROVIDER
-        value: groq
+        value: gemini
       - key: SCAN_CONCURRENCY
         value: "15"
       - key: TELEGRAM_BOT_TOKEN
@@ -24,5 +24,19 @@ services:
       - key: TURSO_DATABASE_URL
         sync: false
       - key: TURSO_AUTH_TOKEN
+        sync: false
+      - key: EMAIL_USER
+        sync: false
+      - key: EMAIL_PASSWORD
+        sync: false
+      - key: EMAIL_USER2
+        sync: false
+      - key: EMAIL_PASSWORD2
+        sync: false
+      - key: EMAIL_USER3
+        sync: false
+      - key: EMAIL_PASSWORD3
+        sync: false
+      - key: SERPER_API_KEY
         sync: false
 

@@ -9,6 +9,7 @@ import logging
 import os
 from pathlib import Path
 import re
+from datetime import datetime
 import sys
 from typing import Any, Optional
 from dotenv import load_dotenv
@@ -2468,6 +2469,17 @@ async def _call_openai(
 def extract_days_from_query(query: str, default: int = 90) -> int:
     """Parse natural language timeframe (e.g. 'past 3 months', 'last 30 days', '2 weeks') into days."""
     q = (query or "").lower()
+    # 'since january 2026' / 'from jan 2026' / 'since january' -> days since that month's 1st
+    months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+    m_since = re.search(r"\b(?:since|from)\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:\s+(\d{4}))?", q)
+    if m_since:
+        now = datetime.now()
+        month = months.index(m_since.group(1)) + 1
+        year = int(m_since.group(2)) if m_since.group(2) else (now.year if month <= now.month else now.year - 1)
+        try:
+            return max(1, min((now - datetime(year, month, 1)).days, 730))
+        except ValueError:
+            pass
     m_months = re.search(r"\b(\d+)\s*months?\b", q)
     if m_months:
         return max(1, min(int(m_months.group(1)) * 30, 365))
@@ -2503,7 +2515,15 @@ def is_rejection_status_query(query: str) -> bool:
         ]
     ):
         return True
-    if "email" in q and any(w in q for w in ("applied", "application", "applications", "applied to")):
+    mentions_mail = bool(re.search(r"e?-?mails?\b|inbox", q))
+    # word-bounded so the company "Apple" doesn't count; "appleied" covers a common typo
+    mentions_apply = bool(re.search(r"\bappl(?:y|ied|ies|ying|eied|ication\w*)\b", q))
+    if mentions_mail and mentions_apply:
+        return True
+    # Count questions ("how many / total companies i applied to") are answered from emails,
+    # since the tracker DB only holds manually marked applications.
+    asks_count = bool(re.search(r"how many|total|count|number of", q))
+    if asks_count and mentions_apply and re.search(r"compan|application|job|role", q):
         return True
     return False
 

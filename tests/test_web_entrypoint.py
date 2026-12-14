@@ -1,10 +1,13 @@
 """Tests for Render free tier web service entrypoint (tools/web_entrypoint.py)."""
 
+import asyncio
 import json
 import socket
+import threading
+import time
 import urllib.request
 import pytest
-from tools.web_entrypoint import start_http_server
+from tools.web_entrypoint import get_webhook_config, start_http_server
 
 
 def get_free_port() -> int:
@@ -68,3 +71,84 @@ def test_post_send_missing_text(test_server):
     with pytest.raises(urllib.error.HTTPError) as exc_info:
         urllib.request.urlopen(req, timeout=3.0)
     assert exc_info.value.code == 400
+
+
+def test_get_webhook_config_render(monkeypatch):
+    """Verify webhook URL and deterministic secret derivation from RENDER_EXTERNAL_URL."""
+    monkeypatch.setenv("RENDER_EXTERNAL_URL", "https://gcc-job-radar.onrender.com/")
+    monkeypatch.delenv("TELEGRAM_WEBHOOK_URL", raising=False)
+    monkeypatch.delenv("TELEGRAM_WEBHOOK_SECRET", raising=False)
+    monkeypatch.delenv("TELEGRAM_USE_WEBHOOK", raising=False)
+
+    cfg = get_webhook_config("123:abc")
+    assert cfg is not None
+    url, secret = cfg
+    assert url == "https://gcc-job-radar.onrender.com/webhook"
+    assert len(secret) == 32
+
+    monkeypatch.setenv("TELEGRAM_USE_WEBHOOK", "false")
+    assert get_webhook_config("123:abc") is None
+
+
+def test_webhook_dispatch_and_auth():
+    """Verify POST /webhook checks secret token, validates JSON, and dispatches updates."""
+    received = []
+    loop = asyncio.new_event_loop()
+    loop_thread = threading.Thread(target=loop.run_forever, daemon=True)
+    loop_thread.start()
+
+    async def fake_dispatch(update):
+        received.append(update)
+
+    port = get_free_port()
+    server = start_http_server(
+        host="127.0.0.1",
+        port=port,
+        loop=loop,
+        webhook_secret="top-secret",
+        dispatch_fn=fake_dispatch,
+    )
+    try:
+        base = f"http://127.0.0.1:{port}"
+
+        # Missing/wrong secret -> 403
+        req_bad_secret = urllib.request.Request(
+            f"{base}/webhook",
+            data=b'{"update_id": 1}',
+            headers={"Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "wrong"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req_bad_secret, timeout=3.0)
+        assert exc.value.code == 403
+
+        # Malformed JSON -> 400
+        req_bad_json = urllib.request.Request(
+            f"{base}/webhook",
+            data=b"{not-json",
+            headers={"Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "top-secret"},
+        )
+        with pytest.raises(urllib.error.HTTPError) as exc:
+            urllib.request.urlopen(req_bad_json, timeout=3.0)
+        assert exc.value.code == 400
+
+        # Valid update -> 200 & dispatched
+        req_ok = urllib.request.Request(
+            f"{base}/webhook",
+            data=json.dumps({"update_id": 42, "message": {"text": "/status"}}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Telegram-Bot-Api-Secret-Token": "top-secret"},
+        )
+        with urllib.request.urlopen(req_ok, timeout=3.0) as resp:
+            assert resp.status == 200
+            assert json.loads(resp.read().decode("utf-8")) == {"ok": True}
+
+        for _ in range(20):
+            if received:
+                break
+            time.sleep(0.05)
+        assert received == [{"update_id": 42, "message": {"text": "/status"}}]
+    finally:
+        server.shutdown()
+        server.server_close()
+        loop.call_soon_threadsafe(loop.stop)
+        loop_thread.join(timeout=2.0)
+        loop.close()
