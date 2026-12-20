@@ -8,16 +8,38 @@ Generates 1-click tailored outreach messages for LinkedIn, email, and cold messa
 
 from __future__ import annotations
 
+import json
 import logging
+import os
+from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
-CANDIDATE_NAME = "Chinmay Maheshwari"
-CANDIDATE_EMAIL = "chinmaymaheshwari.it27@gmail.com"
-CANDIDATE_PORTFOLIO = "https://github.com/Chinmay468"
-CANDIDATE_LINKEDIN = "https://www.linkedin.com/in/chinmay8064/"
+
+def _load_candidate_contact() -> Dict[str, str]:
+    """Resolve candidate contact info from data/candidate_profile.json and env vars."""
+    contact = {
+        "name": (os.getenv("CANDIDATE_NAME") or "").strip(),
+        "email": (os.getenv("CANDIDATE_EMAIL") or "").strip(),
+        "portfolio": (os.getenv("CANDIDATE_PORTFOLIO") or os.getenv("CANDIDATE_GITHUB") or "").strip(),
+        "linkedin": (os.getenv("CANDIDATE_LINKEDIN") or "").strip(),
+    }
+    profile_path = Path(__file__).resolve().parent.parent / "data" / "candidate_profile.json"
+    if profile_path.is_file():
+        try:
+            data = json.loads(profile_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                contact["name"] = contact["name"] or str(data.get("full_name") or data.get("name") or "").strip()
+                contact["email"] = contact["email"] or str(data.get("email") or "").strip()
+                contact["portfolio"] = contact["portfolio"] or str(data.get("portfolio") or data.get("github") or "").strip()
+                contact["linkedin"] = contact["linkedin"] or str(data.get("linkedin") or "").strip()
+        except Exception:
+            pass
+    if not contact["name"]:
+        contact["name"] = "Candidate"
+    return contact
 
 
 def extract_key_stack(jd_text: str, detected_skills: Optional[List[str]] = None) -> List[str]:
@@ -91,7 +113,9 @@ def generate_cold_email(
     r = role.strip() or "Software Engineer"
     tech_str = ", ".join(stack) if stack else "Java, Spring Boot, Kafka, Docker"
 
-    subject = f"Application: {CANDIDATE_NAME} — {r} ({tech_str.split(',')[0].strip()})"
+    contact = _load_candidate_contact()
+    cand_name = contact["name"]
+    subject = f"Application: {cand_name} — {r} ({tech_str.split(',')[0].strip()})"
 
     # Select project highlight based on tech stack
     has_java = any("java" in s.lower() or "spring" in s.lower() or "kafka" in s.lower() for s in stack)
@@ -107,6 +131,13 @@ def generate_cold_email(
             "MongoDB, and JWT auth with optimized queries and modular REST architecture."
         )
 
+    contact_parts = [p for p in (contact["email"], contact["linkedin"]) if p]
+    footer_contact = " | ".join(contact_parts)
+    portfolio_line = (
+        f"My code is available at {contact['portfolio']} and resume can be shared immediately.\n\n"
+        if contact["portfolio"]
+        else "My resume and project links can be shared immediately.\n\n"
+    )
     greeting = "Hi [Hiring Manager / Team]," if recipient_type == "hiring_manager" else "Hi [Recruiter / Talent Team],"
     body = (
         f"{greeting}\n\n"
@@ -117,10 +148,9 @@ def generate_cold_email(
         f"• {project_bullet}\n"
         f"• Modern Workflow: Production mindset with Docker containerization, CI/CD automation, and fast iteration.\n\n"
         f"I would welcome the opportunity to discuss how my background aligns with {comp}'s goals. "
-        f"My code is available at {CANDIDATE_PORTFOLIO} and resume can be shared immediately.\n\n"
+        f"{portfolio_line}"
         f"Best regards,\n"
-        f"{CANDIDATE_NAME}\n"
-        f"{CANDIDATE_EMAIL} | {CANDIDATE_LINKEDIN}"
+        f"{cand_name}" + (f"\n{footer_contact}" if footer_contact else "")
     )
 
     return {
@@ -150,7 +180,7 @@ def generate_referral_request(
         f"Happy to send over my resume and project links.\n\n"
         f"Thanks for your time either way!\n"
         f"Best,\n"
-        f"{CANDIDATE_NAME}"
+        f"{_load_candidate_contact()['name']}"
     )
 
 

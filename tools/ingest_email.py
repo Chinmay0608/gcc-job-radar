@@ -1367,15 +1367,25 @@ def sync_email_alerts(
         record_jobs(qualified_postings, db_path=db_path)
         if notify:
             import asyncio
+            import concurrent.futures
             from gcc_job_radar.notifier import dispatch_notifications
             try:
-                asyncio.run(
-                    dispatch_notifications(
-                        new_jobs=qualified_postings,
-                        db_path=db_path,
-                        digest=True,
-                    )
+                coro = dispatch_notifications(
+                    new_jobs=qualified_postings,
+                    db_path=db_path,
+                    digest=True,
                 )
+                try:
+                    asyncio.get_running_loop()
+                    running_in_loop = True
+                except RuntimeError:
+                    running_in_loop = False
+
+                if running_in_loop:
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        pool.submit(asyncio.run, coro).result()
+                else:
+                    asyncio.run(coro)
             except Exception as exc:
                 logger.warning("Failed to dispatch notifications for email jobs: %s", exc)
 

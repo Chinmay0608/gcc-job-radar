@@ -128,7 +128,7 @@ async def check_url(client: httpx.AsyncClient, url: str) -> tuple[bool, Optional
 
     Dual-step verification:
     1. Fast HEAD request (falling back to GET if HTTP 405 Method Not Allowed).
-    2. Flag definite dead status codes: HTTP 403, 404, 410, 500+.
+    2. Flag definite dead/blocked status codes: HTTP 403, 404, 410, 500+.
     3. Flag generic career site redirects (status 200 ending in /jobs, /careers, /openings).
     4. Flag soft-404 expired role text by streaming first 16KB of HTML responses.
 
@@ -157,7 +157,7 @@ async def check_url(client: httpx.AsyncClient, url: str) -> tuple[bool, Optional
         head_resp = None
 
     if head_resp is not None:
-        # HTTP 403 / Bot Challenge
+        # HTTP 403 / Bot Challenge -> switched to NEEDS_RESOLVE downstream
         if head_resp.status_code == 403:
             return True, "HTTP 403 / Bot Challenge"
 

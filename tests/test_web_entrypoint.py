@@ -63,14 +63,30 @@ def test_not_found_endpoint(test_server):
         urllib.request.urlopen(req, timeout=3.0)
 
 
-def test_post_send_missing_text(test_server):
-    """Verify POST /send with missing text returns HTTP 400."""
+def test_post_send_requires_auth_and_validates_payload(test_server, monkeypatch):
+    """Verify POST /send rejects unauthenticated callers (403) and returns 400 for missing text when authorized."""
     url = f"{test_server}/send"
     data = json.dumps({}).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+
+    # 1. Unauthenticated / unconfigured secret -> 403
+    req_unauth = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
     with pytest.raises(urllib.error.HTTPError) as exc_info:
-        urllib.request.urlopen(req, timeout=3.0)
-    assert exc_info.value.code == 400
+        urllib.request.urlopen(req_unauth, timeout=3.0)
+    assert exc_info.value.code == 403
+
+    # 2. Authorized caller with missing text -> 400
+    monkeypatch.setenv("NOTIFY_API_SECRET", "test-notify-secret")
+    req_auth = urllib.request.Request(
+        url,
+        data=data,
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": "Bearer test-notify-secret",
+        },
+    )
+    with pytest.raises(urllib.error.HTTPError) as exc_info_auth:
+        urllib.request.urlopen(req_auth, timeout=3.0)
+    assert exc_info_auth.value.code == 400
 
 
 def test_get_webhook_config_render(monkeypatch):

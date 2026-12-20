@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 from typing import Optional, Union
 
 from gcc_job_radar.filters import is_entry_level, is_remote_opening, matches_india_location
@@ -201,27 +202,37 @@ def tailor_resume_for_job(
             f"problem solving, data structures, and backend/frontend application development."
         )
 
-    cmd = [
-        sys.executable,
-        str(script_path),
-        "--resume",
-        str(master_resume),
-        "--job",
-        job_desc,
-        "--company",
-        job.company,
-        "--role",
-        job.title,
-        "--output",
-        str(out_tex),
-        "--model",
-        model,
-    ]
-    if compile_pdf:
-        cmd.append("--compile")
-
+    job_tmp_path: Optional[Path] = None
     logger.info("Tailoring resume for %s - %s via Groq model %s...", job.company, job.title, model)
     try:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            suffix=".txt",
+            encoding="utf-8",
+            delete=False,
+        ) as tmp_f:
+            tmp_f.write(job_desc)
+            job_tmp_path = Path(tmp_f.name)
+
+        cmd = [
+            sys.executable,
+            str(script_path),
+            "--resume",
+            str(master_resume),
+            "--job",
+            str(job_tmp_path),
+            "--company",
+            job.company,
+            "--role",
+            job.title,
+            "--output",
+            str(out_tex),
+            "--model",
+            model,
+        ]
+        if compile_pdf:
+            cmd.append("--compile")
+
         env = dict(os.environ)
         env["PYTHONIOENCODING"] = "utf-8"
         res = subprocess.run(
@@ -242,6 +253,12 @@ def tailor_resume_for_job(
     except Exception as exc:
         logger.warning("Error invoking resume_tailor.py: %s", exc)
         return TailorResult(None, None, gap_note=None)
+    finally:
+        if job_tmp_path is not None and job_tmp_path.exists():
+            try:
+                job_tmp_path.unlink()
+            except OSError:
+                pass
 
     # Detect JD stack gaps not present in candidate's profile
     gaps = detect_candidate_stack_gaps(job_desc)

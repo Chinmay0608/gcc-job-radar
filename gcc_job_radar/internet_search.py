@@ -490,7 +490,8 @@ def format_internet_search_html(
             clean_desc = pyhtml.escape(j.description[:120]).replace("\n", " ")
             lines.append(f"📝 <i>{clean_desc}...</i>")
 
-        lines.append(f"🔗 <a href=\"{j.apply_url}\">Open Application Page</a>")
+        safe_url = pyhtml.escape(str(j.apply_url), quote=True)
+        lines.append(f'🔗 <a href="{safe_url}">Open Application Page</a>')
         lines.append("")
 
     lines.append("───────────────────────")

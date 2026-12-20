@@ -64,7 +64,7 @@ SYSTEM_PROMPT = (
     "entry-level engineering, software, and tech roles at foreign GCCs (Global Capability Centers), enterprise tech hubs, and verified job alerts in India.\n\n"
     "CRITICAL CAPABILITY — DIRECT EMAIL INBOX ACCESS:\n"
     "- YOU HAVE FULL DIRECT ACCESS TO THE USER'S CONFIGURED EMAIL ACCOUNTS.\n"
-    "- The user has 3 active email accounts configured in .env with authorized IMAP SSL credentials (chinmay8064@gmail.com, chinmaymaheshwari.it27@gmail.com, chinmaymaheshwari.it27@jecrc.ac.in).\n"
+    "- The user's active email accounts are configured in .env with authorized IMAP SSL credentials (EMAIL_USER, EMAIL_USER2, EMAIL_USER3).\n"
     "- REJECTION & APPLICATION STATUS SCANNING (`check_email_rejections`):\n"
     "  • Whenever the user asks how many rejections they got, asks to check/scan emails for rejections, application updates, declined applications, or recruiter replies (e.g. 'check all emails to check how many rejections i got', 'how many rejections did I get', 'scan inbox for rejections', 'any rejection emails?'), ALWAYS invoke `check_email_rejections` immediately.\n"
     "  • NEVER invoke `sync_email_jobs` for rejection or application status queries (`sync_email_jobs` ONLY parses new job alert newsletters and ignores rejection emails).\n"

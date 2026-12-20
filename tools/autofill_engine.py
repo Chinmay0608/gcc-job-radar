@@ -23,60 +23,49 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 PROFILE_STORE_PATH = PROJECT_ROOT / "data" / "candidate_profile.json"
 
 DEFAULT_CANDIDATE_PROFILE: Dict[str, Any] = {
-    "first_name": "Chinmay",
-    "last_name": "Maheshwari",
-    "full_name": "Chinmay Maheshwari",
-    "email": "chinmaymaheshwari.it27@gmail.com",
-    "phone": "+91 9460449962",
-    "phone_national": "9460449962",
-    "city": "Jaipur",
-    "state": "Rajasthan",
+    "first_name": "",
+    "last_name": "",
+    "full_name": "",
+    "email": "",
+    "phone": "",
+    "phone_national": "",
+    "city": "",
+    "state": "",
     "country": "India",
-    "location": "Jaipur, India",
-    "address": "Jaipur, Rajasthan, India",
-    "postal_code": "302022",
-    "linkedin": "https://www.linkedin.com/in/chinmay8064/",
-    "github": "https://github.com/Chinmay468",
-    "portfolio": "https://github.com/Chinmay468",
-    "degree": "B.Tech in Information Technology",
+    "location": "India",
+    "address": "",
+    "postal_code": "",
+    "linkedin": "",
+    "github": "",
+    "portfolio": "",
+    "degree": "",
     "degree_type": "Bachelor's Degree",
-    "field_of_study": "Information Technology",
-    "school": "Jaipur Engineering College and Research Centre",
-    "university": "Jaipur Engineering College and Research Centre",
-    "graduation_year": "2027",
+    "field_of_study": "",
+    "school": "",
+    "university": "",
+    "graduation_year": "",
     "graduation_month": "June",
-    "gpa": "8.8",
+    "gpa": "",
     "gpa_max": "10",
-    "current_company": "Self-Employed / Student",
+    "current_company": "Student",
     "current_title": "Software Engineer",
-    "total_experience_years": "1",
+    "total_experience_years": "0",
     "notice_period": "Immediate",
     "notice_period_days": "0",
     "authorized_in_country": "Yes",
     "visa_sponsorship_needed": "No",
     "willing_to_relocate": "Yes",
-    "gender": "Male",
+    "gender": "",
     "veteran": "No",
     "disability": "No",
-    "summary": (
-        "Final-year B.Tech (IT) student at JECRC with hands-on experience building "
-        "production-ready backend services using Java, Spring Boot, Kafka, Docker, and React."
-    ),
-    "core_stack": ["Java", "Spring Boot", "Kafka", "Docker", "React.js", "Node.js", "MySQL", "MongoDB"],
-    "work_history": [
-        {
-            "job_title": "Full Stack Developer Intern",
-            "company": "Yinolite Solution",
-            "from": "2026-05",
-            "to": "2026-06",
-            "is_current": False,
-        }
-    ],
+    "summary": "",
+    "core_stack": [],
+    "work_history": [],
 }
 
 
 def get_candidate_profile() -> Dict[str, Any]:
-    """Returns candidate profile, merging default values with any saved overrides."""
+    """Returns candidate profile from data/candidate_profile.json merged with env overrides."""
     profile = dict(DEFAULT_CANDIDATE_PROFILE)
     if PROFILE_STORE_PATH.exists():
         try:
@@ -86,6 +75,19 @@ def get_candidate_profile() -> Dict[str, Any]:
                     profile.update(saved)
         except Exception as e:
             logger.warning(f"Could not load custom candidate profile from {PROFILE_STORE_PATH}: {e}")
+    for env_key, field in (
+        ("CANDIDATE_NAME", "full_name"),
+        ("CANDIDATE_FIRST_NAME", "first_name"),
+        ("CANDIDATE_LAST_NAME", "last_name"),
+        ("CANDIDATE_EMAIL", "email"),
+        ("CANDIDATE_PHONE", "phone"),
+        ("CANDIDATE_LINKEDIN", "linkedin"),
+        ("CANDIDATE_GITHUB", "github"),
+        ("CANDIDATE_PORTFOLIO", "portfolio"),
+    ):
+        val = (os.getenv(env_key) or "").strip()
+        if val:
+            profile[field] = val
     return profile
 
 

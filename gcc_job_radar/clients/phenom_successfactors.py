@@ -7,7 +7,11 @@ import orjson
 from pydantic import ValidationError
 
 from gcc_job_radar.clients.base import BaseATSClient
-from gcc_job_radar.filters import matches_india_location, matches_target_title
+from gcc_job_radar.filters import (
+    matches_india_location,
+    matches_target_title,
+    requires_experienced_candidate,
+)
 from gcc_job_radar.models import ATSProvider, CompanyConfig, JobPosting
 
 logger = logging.getLogger(__name__)
@@ -63,6 +67,10 @@ class PhenomSuccessFactorsClient(BaseATSClient):
                     location_str = f"{city} {country} {loc_raw}".strip()
 
                     if not matches_target_title(title):
+                        continue
+
+                    desc_text = str(job.get("description") or job.get("jobDescription") or "")
+                    if requires_experienced_candidate(f"{title} {desc_text}"):
                         continue
 
                     if not (matches_india_location(loc_raw) or matches_india_location(location_str)):

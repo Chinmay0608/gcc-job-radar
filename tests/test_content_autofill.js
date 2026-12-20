@@ -1,19 +1,79 @@
 /**
  * test_content_autofill.js
- * Comprehensive unit test suite for chrome-extension/content.js ATS Form Autofill engine,
- * verifying employment history fields (Job Title, Company, Dates, Current Employer checkbox),
- * multiple experience clusters, Education section isolation, and non-regression of existing 17 rules.
+ * Phase 7 Security & Safe Schema-Driven Autofill Tests for HireLens Apply Chrome Extension.
+ *
+ * Verifies:
+ * 1. Zero hardcoded personal PII across chrome-extension/ files.
+ * 2. Zero 127.0.0.1:8765 / localhost:8765 bridge references and zero <all_urls> permissions.
+ * 3. Zero localStorage token storage (strictly chrome.storage.session) and zero initFloatingRadarBadge.
+ * 4. CAPTCHA / Turnstile / reCAPTCHA / hCaptcha detection halts autofill immediately.
+ * 5. Schema-driven autofill fills ONLY explicitly approved fillableFields, skips file & unapproved inputs,
+ *    dispatches React-compatible events, and NEVER clicks any submit/apply button.
  */
 
 const fs = require("fs");
 const path = require("path");
 const assert = require("assert");
 
-// Read content.js
-const contentJsPath = path.resolve(__dirname, "../chrome-extension/content.js");
-const contentJsCode = fs.readFileSync(contentJsPath, "utf8");
+const extDir = path.resolve(__dirname, "../chrome-extension");
+const manifestPath = path.join(extDir, "manifest.json");
+const backgroundPath = path.join(extDir, "background.js");
+const contentPath = path.join(extDir, "content.js");
+const popupJsPath = path.join(extDir, "popup.js");
+const popupHtmlPath = path.join(extDir, "popup.html");
 
-// Mock browser environment
+const manifestRaw = fs.readFileSync(manifestPath, "utf8");
+const backgroundRaw = fs.readFileSync(backgroundPath, "utf8");
+const contentRaw = fs.readFileSync(contentPath, "utf8");
+const popupJsRaw = fs.readFileSync(popupJsPath, "utf8");
+const popupHtmlRaw = fs.readFileSync(popupHtmlPath, "utf8");
+const allExtSources = [manifestRaw, backgroundRaw, contentRaw, popupJsRaw, popupHtmlRaw].join("\n");
+
+console.log("--- Starting HireLens Apply Extension Security & Autofill Tests ---");
+
+// Test 1: Manifest hardening (zero <all_urls>, zero 8765 bridge)
+{
+  const manifest = JSON.parse(manifestRaw);
+  assert.strictEqual(manifest.name, "HireLens Apply Extension");
+  assert(
+    !manifest.host_permissions.includes("<all_urls>"),
+    "host_permissions must not include <all_urls>"
+  );
+  for (const cs of manifest.content_scripts) {
+    assert(
+      !cs.matches.includes("<all_urls>"),
+      "content_scripts.matches must not include <all_urls>"
+    );
+    assert(
+      cs.matches.includes("*://*.greenhouse.io/*") && cs.matches.includes("*://*.lever.co/*"),
+      "content_scripts.matches must cover supported ATS domains"
+    );
+  }
+  assert(!allExtSources.includes("127.0.0.1:8765"), "Must have zero 127.0.0.1:8765 bridge references");
+  assert(!allExtSources.includes("localhost:8765"), "Must have zero localhost:8765 bridge references");
+  assert(!allExtSources.includes("extension_bridge.py"), "Must have zero extension_bridge.py references");
+  console.log("✔ Test 1 Passed: Manifest hardened (no <all_urls>, no localhost:8765 bridge).");
+}
+
+// Test 2: Zero hardcoded PII, zero localStorage token persistence, zero background radar badge
+{
+  const forbiddenPiiPatterns = [
+    /chinmay/i,
+    /maheshwari/i,
+    /9460449962/,
+    /yinolite/i,
+    /jaipur engineering college/i,
+    /initFloatingRadarBadge/,
+    /localStorage/,
+  ];
+  for (const pat of forbiddenPiiPatterns) {
+    assert(!pat.test(allExtSources), `Forbidden pattern found in extension source: ${pat}`);
+  }
+  assert(popupJsRaw.includes("chrome.storage.session"), "popup.js must store JWT in chrome.storage.session");
+  console.log("✔ Test 2 Passed: Zero hardcoded PII, zero localStorage, zero floating badge tracking.");
+}
+
+// Minimal DOM mock for behavioral tests of content.js
 class MockNode {
   constructor(tag, attrs = {}) {
     this.tagName = tag.toUpperCase();
@@ -22,18 +82,19 @@ class MockNode {
     this.name = attrs.name || "";
     this.placeholder = attrs.placeholder || "";
     this.value = attrs.value || "";
-    this.checked = attrs.checked !== undefined ? attrs.checked : false;
+    this.checked = Boolean(attrs.checked);
+    this.required = Boolean(attrs.required);
+    this.disabled = Boolean(attrs.disabled);
     this.options = attrs.options || [];
     this.selectedIndex = attrs.selectedIndex || 0;
-    if (attrs.innerText !== undefined) {
-      this._explicitText = attrs.innerText;
-    }
+    this._explicitText = attrs.innerText !== undefined ? attrs.innerText : "";
     this.className = attrs.className || "";
     this.attributes = { ...attrs };
     this.style = {};
     this.parentElement = null;
     this.children = [];
     this._dispatchedEvents = [];
+    this._clickCount = 0;
   }
 
   get previousElementSibling() {
@@ -43,19 +104,13 @@ class MockNode {
   }
 
   get innerText() {
-    if (this._explicitText !== undefined && this.children.length === 0) {
-      return this._explicitText;
+    if (this.children.length === 0) return this._explicitText;
+    const parts = [];
+    if (this._explicitText) parts.push(this._explicitText);
+    for (const c of this.children) {
+      if (c.innerText) parts.push(c.innerText);
     }
-    if (this.children.length > 0) {
-      const parts = [];
-      if (this._explicitText) parts.push(this._explicitText);
-      for (const c of this.children) {
-        const t = c.innerText;
-        if (t) parts.push(t);
-      }
-      return parts.join(" ");
-    }
-    return this._explicitText || "";
+    return parts.join(" ");
   }
 
   set innerText(val) {
@@ -63,7 +118,7 @@ class MockNode {
   }
 
   getAttribute(name) {
-    return this.attributes[name] || null;
+    return this.attributes[name] !== undefined ? this.attributes[name] : null;
   }
 
   setAttribute(name, val) {
@@ -78,8 +133,7 @@ class MockNode {
   }
 
   click() {
-    this.checked = !this.checked;
-    this.dispatchEvent({ type: "click" });
+    this._clickCount++;
   }
 
   appendChild(child) {
@@ -99,11 +153,9 @@ class MockNode {
       checked: this.checked,
       className: this.className,
     });
-    if (this._explicitText !== undefined) copy.innerText = this._explicitText;
+    copy.innerText = this._explicitText;
     if (deep) {
-      for (const c of this.children) {
-        copy.appendChild(c.cloneNode(true));
-      }
+      for (const c of this.children) copy.appendChild(c.cloneNode(true));
     }
     return copy;
   }
@@ -129,24 +181,32 @@ class MockNode {
     const parts = selector.split(",").map((s) => s.trim());
     for (const part of parts) {
       if (part.toLowerCase() === this.tagName.toLowerCase()) return true;
-      if (part === "fieldset" && this.tagName === "FIELDSET") return true;
-      if (part === "form" && this.tagName === "FORM") return true;
       if (part.startsWith(".")) {
         const cls = part.slice(1);
         if (this.className.split(/\s+/).includes(cls)) return true;
       }
-      if (part.includes("[class*='")) {
-        const match = part.match(/\[class\*='(.*?)'\]/);
-        if (match && this.className.includes(match[1])) return true;
+      const attrContains = part.match(/^([a-z0-9_-]*)\[([a-z0-9_-]+)\*='([^']+)'(?:\s+i)?\]$/i);
+      if (attrContains) {
+        const [, tagPart, attrName, needle] = attrContains;
+        if (tagPart && tagPart.toLowerCase() !== this.tagName.toLowerCase()) continue;
+        const val =
+          attrName === "class"
+            ? this.className
+            : attrName === "id"
+            ? this.id
+            : this.getAttribute(attrName) || "";
+        if (String(val).toLowerCase().includes(needle.toLowerCase())) return true;
       }
-      if (part.includes("[data-automation-id*='")) {
-        const match = part.match(/\[data-automation-id\*='(.*?)'\]/);
-        const autoId = this.getAttribute("data-automation-id") || "";
-        if (match && autoId.includes(match[1])) return true;
+      const attrExact = part.match(/^([a-z0-9_-]*)\[([a-z0-9_-]+)="([^"]+)"\]$/i);
+      if (attrExact) {
+        const [, tagPart, attrName, exact] = attrExact;
+        if (tagPart && tagPart.toLowerCase() !== this.tagName.toLowerCase()) continue;
+        const val = this.getAttribute(attrName) || "";
+        if (val === exact) return true;
       }
-      if (part.includes("[id*='")) {
-        const match = part.match(/\[id\*='(.*?)'\]/);
-        if (match && this.id.includes(match[1])) return true;
+      const attrPresent = part.match(/^\[([a-z0-9_-]+)\]$/i);
+      if (attrPresent) {
+        if (this.getAttribute(attrPresent[1]) !== null) return true;
       }
     }
     return false;
@@ -165,9 +225,9 @@ class MockNode {
   }
 }
 
-// Global environment setup for evaluating content.js functions
 const rootDoc = new MockNode("div");
 global.document = {
+  title: "Software Engineer — Acme",
   getElementById: (id) => {
     function find(node) {
       if (node.id === id) return node;
@@ -188,7 +248,10 @@ global.document = {
   body: rootDoc,
 };
 global.window = {
-  location: { href: "https://example.com" },
+  location: {
+    href: "https://boards.greenhouse.io/acme/jobs/12345",
+    hostname: "boards.greenhouse.io",
+  },
   HTMLInputElement: { prototype: {} },
   HTMLTextAreaElement: { prototype: {} },
 };
@@ -200,375 +263,111 @@ global.Event = class Event {
   }
 };
 global.CSS = { escape: (s) => s };
-global.requestAnimationFrame = (fn) => fn();
-global.chrome = {
-  runtime: { onMessage: { addListener: () => {} } },
-};
+global.chrome = { runtime: { onMessage: { addListener: () => {} } } };
 
-// Evaluate content.js functions into this context
-eval(contentJsCode);
+const {
+  extractJobFromPage,
+  detectBotChallenge,
+  scanFormSchema,
+  fillApprovedFields,
+} = require(contentPath);
 
 function resetDOM() {
   rootDoc.children = [];
+  rootDoc._explicitText = "";
 }
 
-console.log("--- Starting ATS Autofill Tests ---");
-
-// Test 1: Cisco Apply Form (careers.cisco.com)
-// Work experience section: Job Title, Company, "I currently work here" checkbox, From, To
+// Test 3: Job DOM extraction on supported Greenhouse page
 {
   resetDOM();
-  const form = rootDoc.appendChild(new MockNode("form", { className: "cisco-job-application" }));
-  const expSection = form.appendChild(
-    new MockNode("div", { className: "form-section experience-section", innerText: "My Experience - Work experience" })
-  );
-
-  const titleGroup = expSection.appendChild(new MockNode("div", { className: "form-group" }));
-  titleGroup.appendChild(new MockNode("label", { innerText: "Job Title *" }));
-  const titleInput = titleGroup.appendChild(new MockNode("input", { name: "jobTitle", placeholder: "Job Title" }));
-
-  const companyGroup = expSection.appendChild(new MockNode("div", { className: "form-group" }));
-  companyGroup.appendChild(new MockNode("label", { innerText: "Company *" }));
-  const companyInput = companyGroup.appendChild(new MockNode("input", { name: "company", placeholder: "Company" }));
-
-  const checkGroup = expSection.appendChild(new MockNode("div", { className: "form-group checkbox-wrapper" }));
-  const currentCheckbox = checkGroup.appendChild(
-    new MockNode("input", { type: "checkbox", name: "isCurrentJob", checked: false })
-  );
-  checkGroup.appendChild(new MockNode("label", { innerText: "I currently work here" }));
-
-  const fromGroup = expSection.appendChild(new MockNode("div", { className: "form-group" }));
-  fromGroup.appendChild(new MockNode("label", { innerText: "From *" }));
-  const fromInput = fromGroup.appendChild(new MockNode("input", { name: "startDate", placeholder: "MM/YYYY" }));
-
-  const toGroup = expSection.appendChild(new MockNode("div", { className: "form-group" }));
-  toGroup.appendChild(new MockNode("label", { innerText: "To *" }));
-  const toInput = toGroup.appendChild(new MockNode("input", { name: "endDate", placeholder: "MM/YYYY" }));
-
-  const res = detectAndFillJobForm();
-
-  assert.strictEqual(titleInput.value, "Full Stack Developer Intern", "Job title should match Yinolite internship");
-  assert.strictEqual(companyInput.value, "Yinolite Solution", "Company should match Yinolite Solution");
-  assert.strictEqual(currentCheckbox.checked, false, "Current employer checkbox should be false");
-  assert.strictEqual(fromInput.value, "05/2026", "From date should be 05/2026");
-  assert.strictEqual(toInput.value, "06/2026", "To date should be 06/2026");
-
-  assert(res.filled_fields.includes("Job Title"), "filled_fields should include Job Title");
-  assert(res.filled_fields.includes("Company"), "filled_fields should include Company");
-  assert(res.filled_fields.includes("Current Employer"), "filled_fields should include Current Employer");
-  assert(res.filled_fields.includes("Employment Dates"), "filled_fields should include Employment Dates");
-
-  console.log("✔ Test 1 Passed: Cisco apply page work experience section filled accurately.");
-}
-
-// Test 2: Workday / Greenhouse with month & year <select> dropdowns
-{
-  resetDOM();
-  const form = rootDoc.appendChild(new MockNode("form", { className: "workday-application" }));
-  const workBlock = form.appendChild(
+  rootDoc.appendChild(new MockNode("h1", { className: "app-title", innerText: "Java Backend Engineer" }));
+  rootDoc.appendChild(new MockNode("div", { className: "company-name", innerText: "Acme Cloud" }));
+  rootDoc.appendChild(new MockNode("div", { className: "location", innerText: "Bengaluru, India" }));
+  rootDoc.appendChild(
     new MockNode("div", {
-      className: "experience-item",
-      attributes: { "data-automation-id": "experience-item" },
-      innerText: "Work Experience",
+      id: "content",
+      innerText:
+        "We are hiring a Java 21 and Spring Boot 3 Backend Engineer with 0-1 years experience in Bengaluru. Compensation is ₹16 - 20 LPA with full benefits.",
     })
   );
 
-  const titleInput = workBlock.appendChild(
-    new MockNode("input", {
-      attributes: { "data-automation-id": "jobTitle", placeholder: "Position Title" },
-      name: "title",
-    })
-  );
-  const companyInput = workBlock.appendChild(
-    new MockNode("input", {
-      attributes: { "data-automation-id": "employer", placeholder: "Employer" },
-      name: "company",
-    })
-  );
-
-  const startMonthSelect = workBlock.appendChild(
-    new MockNode("select", {
-      attributes: { "data-automation-id": "startMonth", "aria-label": "Start Month" },
-      name: "startMonth",
-      options: [
-        { text: "Select Month", value: "" },
-        { text: "January", value: "01" },
-        { text: "May", value: "05" },
-        { text: "June", value: "06" },
-      ],
-    })
-  );
-
-  const startYearSelect = workBlock.appendChild(
-    new MockNode("select", {
-      attributes: { "data-automation-id": "startYear", "aria-label": "Start Year" },
-      name: "startYear",
-      options: [
-        { text: "Year", value: "" },
-        { text: "2024", value: "2024" },
-        { text: "2025", value: "2025" },
-        { text: "2026", value: "2026" },
-      ],
-    })
-  );
-
-  const endMonthSelect = workBlock.appendChild(
-    new MockNode("select", {
-      attributes: { "data-automation-id": "endMonth", "aria-label": "End Month" },
-      name: "endMonth",
-      options: [
-        { text: "Select Month", value: "" },
-        { text: "January", value: "01" },
-        { text: "May", value: "05" },
-        { text: "June", value: "06" },
-      ],
-    })
-  );
-
-  const endYearSelect = workBlock.appendChild(
-    new MockNode("select", {
-      attributes: { "data-automation-id": "endYear", "aria-label": "End Year" },
-      name: "endYear",
-      options: [
-        { text: "Year", value: "" },
-        { text: "2024", value: "2024" },
-        { text: "2025", value: "2025" },
-        { text: "2026", value: "2026" },
-      ],
-    })
-  );
-
-  const res = detectAndFillJobForm();
-
-  assert.strictEqual(titleInput.value, "Full Stack Developer Intern");
-  assert.strictEqual(companyInput.value, "Yinolite Solution");
-  assert.strictEqual(startMonthSelect.selectedIndex, 2, "Start month should select 'May' (index 2)");
-  assert.strictEqual(startYearSelect.selectedIndex, 3, "Start year should select '2026' (index 3)");
-  assert.strictEqual(endMonthSelect.selectedIndex, 3, "End month should select 'June' (index 3)");
-  assert.strictEqual(endYearSelect.selectedIndex, 3, "End year should select '2026' (index 3)");
-
-  console.log("✔ Test 2 Passed: Workday/Greenhouse separate month & year selects filled accurately.");
+  const job = extractJobFromPage();
+  assert.strictEqual(job.detectedProvider, "GREENHOUSE");
+  assert.strictEqual(job.company, "Acme Cloud");
+  assert.strictEqual(job.title, "Java Backend Engineer");
+  assert.strictEqual(job.location, "Bengaluru, India");
+  assert(job.jdText.includes("Spring Boot 3"));
+  console.log("✔ Test 3 Passed: Greenhouse DOM job extraction works cleanly.");
 }
 
-// Test 3: Multiple Work Experience blocks (repeated entries)
-// Block 1 should fill Yinolite, Block 2 should remain unfilled when profile has 1 entry
+// Test 4: CAPTCHA / Cloudflare Turnstile detection halts autofill immediately
+{
+  resetDOM();
+  const form = rootDoc.appendChild(new MockNode("form"));
+  const emailInput = form.appendChild(new MockNode("input", { id: "email", name: "email", type: "email" }));
+  form.appendChild(new MockNode("div", { className: "cf-turnstile" }));
+
+  const schema = scanFormSchema();
+  assert.strictEqual(schema.hasCaptchaOrBotChallenge, true, "Must detect Cloudflare Turnstile");
+
+  const fillResult = fillApprovedFields([
+    { fieldKey: schema.fields[0].fieldKey, id: "email", name: "email", label: "Email", value: "dev@example.com" },
+  ]);
+  assert.strictEqual(fillResult.blocked, true);
+  assert.strictEqual(fillResult.blockReason, "CAPTCHA_OR_BOT_CHALLENGE_DETECTED");
+  assert.strictEqual(fillResult.filledCount, 0);
+  assert.strictEqual(emailInput.value, "", "Must never fill any field when CAPTCHA is present");
+  console.log("✔ Test 4 Passed: CAPTCHA / Turnstile halts autofill with zero fields modified.");
+}
+
+// Test 5: Schema-driven autofill fills ONLY approved fillableFields and NEVER clicks submit
 {
   resetDOM();
   const form = rootDoc.appendChild(new MockNode("form"));
 
-  // Block 1
-  const block1 = form.appendChild(new MockNode("fieldset", { innerText: "Employment 1" }));
-  const t1 = block1.appendChild(new MockNode("input", { name: "job_title", placeholder: "Job Title" }));
-  const c1 = block1.appendChild(new MockNode("input", { name: "company", placeholder: "Company" }));
-  const d1 = block1.appendChild(new MockNode("input", { name: "start_date", placeholder: "Start Date" }));
+  const emailGroup = form.appendChild(new MockNode("div", { className: "form-group" }));
+  emailGroup.appendChild(new MockNode("label", { for: "email", innerText: "Email Address" }));
+  const emailInput = emailGroup.appendChild(new MockNode("input", { id: "email", name: "email", type: "email", required: true }));
 
-  // Block 2
-  const block2 = form.appendChild(new MockNode("fieldset", { innerText: "Employment 2" }));
-  const t2 = block2.appendChild(new MockNode("input", { name: "job_title", placeholder: "Job Title" }));
-  const c2 = block2.appendChild(new MockNode("input", { name: "company", placeholder: "Company" }));
-  const d2 = block2.appendChild(new MockNode("input", { name: "start_date", placeholder: "Start Date" }));
+  const workAuthGroup = form.appendChild(new MockNode("div", { className: "form-group" }));
+  workAuthGroup.appendChild(new MockNode("label", { for: "work_auth", innerText: "Legally authorized to work?" }));
+  const workAuthInput = workAuthGroup.appendChild(new MockNode("input", { id: "work_auth", name: "work_auth", type: "text", required: true }));
 
-  const res = detectAndFillJobForm();
+  const resumeInput = form.appendChild(new MockNode("input", { id: "resume_file", name: "resume", type: "file" }));
+  const submitBtn = form.appendChild(new MockNode("button", { id: "submit_app", type: "submit", innerText: "Submit Application" }));
+  const submitInput = form.appendChild(new MockNode("input", { id: "submit_input", type: "submit", value: "Apply Now" }));
 
-  assert.strictEqual(t1.value, "Full Stack Developer Intern");
-  assert.strictEqual(c1.value, "Yinolite Solution");
-  assert.strictEqual(d1.value, "05/2026");
+  const schema = scanFormSchema();
+  assert.strictEqual(schema.hasCaptchaOrBotChallenge, false);
+  assert.strictEqual(schema.fields.length, 3, "Should detect email, work_auth, and file input (skipping submit controls)");
+  assert.strictEqual(schema.fields[2].isFileUpload, true);
 
-  // Block 2 must NOT be filled or duplicated
-  assert.strictEqual(t2.value, "", "Second block job title should remain empty");
-  assert.strictEqual(c2.value, "", "Second block company should remain empty");
-  assert.strictEqual(d2.value, "", "Second block date should remain empty");
+  // Only approve Email (NOT work_auth and NOT resume_file)
+  const fillRes = fillApprovedFields([
+    {
+      fieldKey: schema.fields[0].fieldKey,
+      id: "email",
+      name: "email",
+      label: "Email Address",
+      value: "fixture@example.com",
+    },
+  ]);
 
-  console.log("✔ Test 3 Passed: Multi-block repeating containers leave excess entries unfilled.");
+  assert.strictEqual(fillRes.blocked, false);
+  assert.strictEqual(fillRes.filledCount, 1);
+  assert.strictEqual(emailInput.value, "fixture@example.com");
+  assert(emailInput._dispatchedEvents.includes("input"));
+  assert(emailInput._dispatchedEvents.includes("change"));
+  assert(emailInput._dispatchedEvents.includes("blur"));
+
+  // Unapproved sensitive field & file input MUST remain untouched
+  assert.strictEqual(workAuthInput.value, "", "Unapproved sensitive field must NOT be filled");
+  assert.strictEqual(resumeInput.value, "", "File input must NOT be modified");
+
+  // Submit controls MUST NEVER be clicked
+  assert.strictEqual(submitBtn._clickCount, 0, "Submit button must NEVER be clicked");
+  assert.strictEqual(submitInput._clickCount, 0, "Submit input must NEVER be clicked");
+  console.log("✔ Test 5 Passed: Schema-driven autofill fills only approved fields and never clicks submit.");
 }
 
-// Test 4: Education section with "From" and "To" dates MUST NOT be touched
-{
-  resetDOM();
-  const form = rootDoc.appendChild(new MockNode("form"));
-
-  // Education Section
-  const eduSection = form.appendChild(new MockNode("div", { innerText: "Education History" }));
-  const schoolGroup = eduSection.appendChild(new MockNode("div", { className: "form-group" }));
-  schoolGroup.appendChild(new MockNode("label", { innerText: "University / School" }));
-  const schoolInput = schoolGroup.appendChild(new MockNode("input", { name: "school" }));
-
-  const degreeGroup = eduSection.appendChild(new MockNode("div", { className: "form-group" }));
-  degreeGroup.appendChild(new MockNode("label", { innerText: "Degree" }));
-  const degreeInput = degreeGroup.appendChild(new MockNode("input", { name: "degree" }));
-
-  const eduFromGroup = eduSection.appendChild(new MockNode("div", { className: "form-group" }));
-  eduFromGroup.appendChild(new MockNode("label", { innerText: "From" }));
-  const eduFromInput = eduFromGroup.appendChild(new MockNode("input", { name: "eduFrom" }));
-
-  const eduToGroup = eduSection.appendChild(new MockNode("div", { className: "form-group" }));
-  eduToGroup.appendChild(new MockNode("label", { innerText: "To" }));
-  const eduToInput = eduToGroup.appendChild(new MockNode("input", { name: "eduTo" }));
-
-  const res = detectAndFillJobForm();
-
-  assert.strictEqual(schoolInput.value, "Jaipur Engineering College and Research Centre");
-  assert.strictEqual(degreeInput.value, "B.Tech in Information Technology");
-  // Education date ranges must NOT be filled with 05/2026 employment dates
-  assert.strictEqual(eduFromInput.value, "", "Education From date must remain untouched by work history");
-  assert.strictEqual(eduToInput.value, "", "Education To date must remain untouched by work history");
-
-  console.log("✔ Test 4 Passed: Education From/To date ranges properly isolated and untouched.");
-}
-
-// Test 5: Existing 17 field matchers regression check
-{
-  resetDOM();
-  const form = rootDoc.appendChild(new MockNode("form"));
-
-  const fn = form.appendChild(new MockNode("input", { name: "first_name", placeholder: "First Name" }));
-  const ln = form.appendChild(new MockNode("input", { name: "last_name", placeholder: "Last Name" }));
-  const em = form.appendChild(new MockNode("input", { type: "email", name: "email" }));
-  const ph = form.appendChild(new MockNode("input", { type: "tel", name: "phone" }));
-  const li = form.appendChild(new MockNode("input", { name: "linkedin", placeholder: "LinkedIn Profile" }));
-  const gh = form.appendChild(new MockNode("input", { name: "github", placeholder: "GitHub URL" }));
-  const pf = form.appendChild(new MockNode("input", { name: "portfolio", placeholder: "Personal Website" }));
-  const loc = form.appendChild(new MockNode("input", { name: "city", placeholder: "Current City" }));
-  const gpa = form.appendChild(new MockNode("input", { name: "gpa", placeholder: "CGPA" }));
-  const notice = form.appendChild(new MockNode("input", { name: "notice_period", placeholder: "Notice Period" }));
-  const auth = form.appendChild(new MockNode("input", { name: "authorized", placeholder: "Authorized to work in India?" }));
-  const visa = form.appendChild(new MockNode("input", { name: "visa", placeholder: "Require Visa Sponsorship?" }));
-  const rel = form.appendChild(new MockNode("input", { name: "relocation", placeholder: "Willing to relocate?" }));
-
-  const res = detectAndFillJobForm();
-
-  assert.strictEqual(fn.value, "Chinmay");
-  assert.strictEqual(ln.value, "Maheshwari");
-  assert.strictEqual(em.value, "chinmaymaheshwari.it27@gmail.com");
-  assert.strictEqual(ph.value, "+91 9460449962");
-  assert.strictEqual(li.value, "https://www.linkedin.com/in/chinmay8064/");
-  assert.strictEqual(gh.value, "https://github.com/Chinmay468");
-  assert.strictEqual(pf.value, "https://github.com/Chinmay468");
-  assert.strictEqual(loc.value, "Jaipur");
-  assert.strictEqual(gpa.value, "8.8");
-  assert.strictEqual(notice.value, "Immediate");
-  assert.strictEqual(auth.value, "Yes");
-  assert.strictEqual(visa.value, "No");
-  assert.strictEqual(rel.value, "Yes");
-
-  assert.strictEqual(res.filled_count, 13);
-  console.log("✔ Test 5 Passed: All existing profile matchers working without regression.");
-}
-
-// Test 6: Open screening questions (e.g. textarea "Why this company?") not hijacked by Company matcher
-{
-  resetDOM();
-  const form = rootDoc.appendChild(new MockNode("form"));
-
-  const whyTextarea = form.appendChild(
-    new MockNode("textarea", {
-      id: "why_join_us",
-      placeholder: "Why do you want to work at Cisco?",
-      innerText: "",
-    })
-  );
-
-  const res = detectAndFillJobForm();
-
-  assert.strictEqual(whyTextarea.value, "", "Screening textarea should not be populated as Company");
-  assert.strictEqual(res.open_questions.length, 1, "Should record 1 open screening question");
-  assert.strictEqual(res.open_questions[0].id, "why_join_us");
-
-  console.log("✔ Test 6 Passed: Screening question textareas not hijacked by Company matcher.");
-}
-
-// Test 7: Multi-block repeating containers when candidate profile provides 2 roles
-{
-  resetDOM();
-  const form = rootDoc.appendChild(new MockNode("form"));
-
-  // Block 1
-  const block1 = form.appendChild(new MockNode("fieldset", { innerText: "Employment 1" }));
-  const t1 = block1.appendChild(new MockNode("input", { name: "job_title", placeholder: "Job Title" }));
-  const c1 = block1.appendChild(new MockNode("input", { name: "company", placeholder: "Company" }));
-  const d1 = block1.appendChild(new MockNode("input", { name: "start_date", placeholder: "Start Date" }));
-
-  // Block 2
-  const block2 = form.appendChild(new MockNode("fieldset", { innerText: "Employment 2" }));
-  const t2 = block2.appendChild(new MockNode("input", { name: "job_title", placeholder: "Job Title" }));
-  const c2 = block2.appendChild(new MockNode("input", { name: "company", placeholder: "Company" }));
-  const d2 = block2.appendChild(new MockNode("input", { name: "start_date", placeholder: "Start Date" }));
-
-  const customProfile = {
-    work_history: [
-      {
-        job_title: "Full Stack Developer Intern",
-        company: "Yinolite Solution",
-        from: "2026-05",
-        to: "2026-06",
-        is_current: false,
-      },
-      {
-        job_title: "Junior Backend Engineer",
-        company: "Acme Tech Labs",
-        from: "2025-01",
-        to: "2025-04",
-        is_current: false,
-      },
-    ],
-  };
-
-  const res = detectAndFillJobForm(customProfile);
-
-  assert.strictEqual(t1.value, "Full Stack Developer Intern");
-  assert.strictEqual(c1.value, "Yinolite Solution");
-  assert.strictEqual(d1.value, "05/2026");
-
-  assert.strictEqual(t2.value, "Junior Backend Engineer");
-  assert.strictEqual(c2.value, "Acme Tech Labs");
-  assert.strictEqual(d2.value, "01/2025");
-
-  console.log("✔ Test 7 Passed: Multi-role profile fills consecutive experience blocks accurately.");
-}
-
-// Test 8: "I currently work here" checkbox with is_current: true
-{
-  resetDOM();
-  const form = rootDoc.appendChild(new MockNode("form"));
-  const expSection = form.appendChild(new MockNode("div", { className: "experience-section" }));
-  const currentCheckbox = expSection.appendChild(
-    new MockNode("input", { type: "checkbox", name: "isCurrentJob", checked: false })
-  );
-  expSection.appendChild(new MockNode("label", { innerText: "I currently work here" }));
-
-  const customProfile = {
-    work_history: [
-      {
-        job_title: "Full Stack Developer Intern",
-        company: "Yinolite Solution",
-        from: "2026-05",
-        to: "2026-06",
-        is_current: true,
-      },
-    ],
-  };
-
-  detectAndFillJobForm(customProfile);
-
-  assert.strictEqual(currentCheckbox.checked, true, "Checkbox should be checked when is_current is true");
-  console.log("✔ Test 8 Passed: Current employer checkbox checked when is_current is true.");
-}
-
-// Test 9: Native event dispatching verification
-{
-  resetDOM();
-  const form = rootDoc.appendChild(new MockNode("form"));
-  const expSection = form.appendChild(new MockNode("div", { className: "experience-section" }));
-  const titleInput = expSection.appendChild(new MockNode("input", { name: "jobTitle", placeholder: "Job Title" }));
-
-  detectAndFillJobForm();
-
-  assert(titleInput._dispatchedEvents.includes("input"), "Must dispatch input event");
-  assert(titleInput._dispatchedEvents.includes("change"), "Must dispatch change event");
-  assert(titleInput._dispatchedEvents.includes("blur"), "Must dispatch blur event");
-
-  console.log("✔ Test 9 Passed: Native input, change, and blur events dispatched for reactive frameworks.");
-}
-
-console.log("\nALL 9 TESTS PASSED SUCCESSFULLY! 🎉");
-
+console.log("\nALL 5 HIRELENS APPLY EXTENSION TESTS PASSED! 🎉");

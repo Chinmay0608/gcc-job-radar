@@ -36,13 +36,18 @@ GEO_TOKENS = {
 _EXACT_MAP: Dict[str, CompanyConfig] = {}
 _NORM_MAP: Dict[str, CompanyConfig] = {}
 _SLUG_MAP: Dict[str, CompanyConfig] = {}
+_CACHED_COMPANY_COUNT: int = -1
 
 
 def _init_caches() -> None:
-    """Populate fast lookup dictionaries from config.COMPANIES once."""
-    global _EXACT_MAP, _NORM_MAP, _SLUG_MAP
-    if _EXACT_MAP:
+    """Populate fast lookup dictionaries from config.COMPANIES and refresh when registry grows."""
+    global _EXACT_MAP, _NORM_MAP, _SLUG_MAP, _CACHED_COMPANY_COUNT
+    current_count = len(config.COMPANIES)
+    if _EXACT_MAP and _CACHED_COMPANY_COUNT == current_count:
         return
+    _EXACT_MAP = {}
+    _NORM_MAP = {}
+    _SLUG_MAP = {}
     for c in config.COMPANIES:
         name_lower = c.name.lower().strip()
         _EXACT_MAP[name_lower] = c
@@ -51,6 +56,7 @@ def _init_caches() -> None:
             _NORM_MAP[norm] = c
         if c.board_token:
             _SLUG_MAP[c.board_token.lower().strip()] = c
+    _CACHED_COMPANY_COUNT = current_count
 
 
 def strip_geo_and_division_tokens(name: str) -> str:

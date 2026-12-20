@@ -126,6 +126,14 @@ class CustomCareerClient(BaseATSClient):
             logger.debug("No career_url provided for custom company: %s", company_name)
             return []
 
+        parsed_host = urllib.parse.urlparse(target_url).netloc.lower()
+        if any(
+            se in parsed_host
+            for se in ("google.", "bing.com", "duckduckgo.com", "search.yahoo.com")
+        ):
+            logger.debug("Skipping non-scrapable search fallback URL for %s: %s", company_name, target_url)
+            return []
+
         postings: list[JobPosting] = []
         clean_slug = clean_company_slug(company_name)
 

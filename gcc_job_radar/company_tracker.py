@@ -5,9 +5,11 @@ gcc_job_radar/config.py (COMPANIES list) and runtime memory.
 """
 
 import asyncio
+import json
 import logging
 from pathlib import Path
 import re
+import threading
 from typing import Optional
 
 import httpx
@@ -23,6 +25,7 @@ from tools.discovery_utils import generate_slug_candidates
 logger = logging.getLogger(__name__)
 
 CONFIG_PATH = Path(__file__).resolve().parent / "config.py"
+_CONFIG_WRITE_LOCK = threading.Lock()
 
 _INVALID_COMPANY_PATTERNS = re.compile(
     r"""(?ix)
@@ -96,53 +99,57 @@ def append_company_config_to_file(
     cfg: CompanyConfig,
     config_path: Path = CONFIG_PATH,
 ) -> bool:
-    """Append a single CompanyConfig entry to gcc_job_radar/config.py COMPANIES list."""
-    if not config_path.exists():
-        logger.warning("Config path does not exist: %s", config_path)
-        return False
-
-    content = config_path.read_text(encoding="utf-8")
-
-    # Verify not already in file content
-    name_check = f'name="{cfg.name}"'
-    if name_check in content:
-        return False
-
-    # Format CompanyConfig line
-    provider_name = (
-        cfg.provider.name
-        if hasattr(cfg.provider, "name")
-        else str(cfg.provider.value if hasattr(cfg.provider, "value") else cfg.provider).upper()
-    )
-
-    extra_parts: list[str] = []
-    if cfg.board_token:
-        extra_parts.append(f'board_token="{cfg.board_token}"')
-    if cfg.career_url:
-        extra_parts.append(f'career_url="{cfg.career_url}"')
-    if cfg.cluster and cfg.cluster != "3":
-        extra_parts.append(f'cluster="{cfg.cluster}"')
-
-    extra_str = f", {', '.join(extra_parts)}" if extra_parts else ""
-    new_line = f'    CompanyConfig(name="{cfg.name}", provider=ATSProvider.{provider_name}{extra_str}),\n'
-
-    # Match closing bracket of COMPANIES list: `(\n    CompanyConfig\([^\n]+\),\n)(\])`
-    pattern = re.compile(r"(\n    CompanyConfig\([^\n]+\),\n)(\])")
-    match = pattern.search(content)
-
-    if match:
-        new_content = content[: match.start(2)] + new_line + content[match.start(2) :]
-    else:
-        # Fallback: find `]\n\n# Strict entry-level`
-        idx = content.find("]\n\n# Strict entry-level")
-        if idx != -1:
-            new_content = content[:idx] + new_line + content[idx:]
-        else:
-            logger.error("Could not locate COMPANIES list closing bracket in %s", config_path)
+    """Append a single CompanyConfig entry to gcc_job_radar/config.py COMPANIES list safely."""
+    with _CONFIG_WRITE_LOCK:
+        if not config_path.exists():
+            logger.warning("Config path does not exist: %s", config_path)
             return False
 
-    config_path.write_text(new_content, encoding="utf-8")
-    return True
+        content = config_path.read_text(encoding="utf-8")
+
+        # Verify not already in file content (support json-escaped or plain matching)
+        escaped_name = json.dumps(cfg.name)
+        if f"name={escaped_name}" in content or f'name="{cfg.name}"' in content:
+            return False
+
+        # Format CompanyConfig line with proper escaping to avoid Python syntax injection
+        provider_name = (
+            cfg.provider.name
+            if hasattr(cfg.provider, "name")
+            else str(cfg.provider.value if hasattr(cfg.provider, "value") else cfg.provider).upper()
+        )
+        if not re.match(r"^[A-Z0-9_]+$", provider_name):
+            logger.error("Invalid provider name for config append: %r", provider_name)
+            return False
+
+        extra_parts: list[str] = []
+        if cfg.board_token:
+            extra_parts.append(f"board_token={json.dumps(cfg.board_token)}")
+        if cfg.career_url:
+            extra_parts.append(f"career_url={json.dumps(cfg.career_url)}")
+        if cfg.cluster and cfg.cluster != "3":
+            extra_parts.append(f"cluster={json.dumps(cfg.cluster)}")
+
+        extra_str = f", {', '.join(extra_parts)}" if extra_parts else ""
+        new_line = f"    CompanyConfig(name={escaped_name}, provider=ATSProvider.{provider_name}{extra_str}),\n"
+
+        # Match closing bracket of COMPANIES list: `(\n    CompanyConfig\([^\n]+\),\n)(\])`
+        pattern = re.compile(r"(\n    CompanyConfig\([^\n]+\),\n)(\])")
+        match = pattern.search(content)
+
+        if match:
+            new_content = content[: match.start(2)] + new_line + content[match.start(2) :]
+        else:
+            # Fallback: find `]\n\n# Strict entry-level`
+            idx = content.find("]\n\n# Strict entry-level")
+            if idx != -1:
+                new_content = content[:idx] + new_line + content[idx:]
+            else:
+                logger.error("Could not locate COMPANIES list closing bracket in %s", config_path)
+                return False
+
+        config_path.write_text(new_content, encoding="utf-8")
+        return True
 
 
 def register_hiring_company(
@@ -220,8 +227,9 @@ def register_hiring_company(
             resolved_provider = ATSProvider.CUSTOM
             slug = name_clean.lower().replace(" ", "").replace(".", "").replace("-", "")
             resolved_token = slug[:30]
-            if not resolved_career_url:
-                resolved_career_url = build_direct_careers_search_url(name_clean, "software engineer")
+            # Do not store generic Google Search URLs as scrapable career_url entries.
+            if resolved_career_url and "google.com/search" in resolved_career_url.lower():
+                resolved_career_url = ""
 
     cfg = CompanyConfig(
         name=name_clean,

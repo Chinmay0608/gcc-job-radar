@@ -1,7 +1,9 @@
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timezone
 import html
 import re
-from typing import Any, Optional, Union
+from typing import Any, Iterator, Optional, Union
 from gcc_job_radar.config import (
     EXCLUDE_TITLE_PATTERN,
     INCLUDE_TITLE_PATTERN,
@@ -131,9 +133,9 @@ PAST_BATCH_EXCLUSION_PATTERN: re.Pattern[str] = re.compile(
     \b(?:
         (?:only\s+for\s+)?(?:202[0-6]|2026|2025|2024|2023)\s*(?:batch|pass[- ]?outs?|graduates?)\s+only |
         (?:202[0-6]|2026|2025|2024|2023)\s*(?:batch|pass[- ]?outs?)\s+(?:only|eligible) |
-        batches?\s*(?:eligible)?\s*[:=-]?\s*(?:202[0-6]|2024|2025|2026)(?:\s*[,-/&|]\s*202[0-6])*\b(?!\s*[,-/&|]\s*2027) |
-        (?:must\s+have\s+)?graduated\s+in\s+(?:202[0-6]|2024|2025|2026)\b(?!\s*[,-/&|]\s*2027) |
-        (?:must\s+have\s+)?completed\s+(?:graduation|degree)\s+(?:in|by)\s+(?:202[0-6]|2024|2025|2026)\b(?!\s*[,-/&|]\s*2027) |
+        batches?\s*(?:eligible)?\s*[:=-]?\s*(?:202[0-6]|2024|2025|2026)(?:\s*[,/&|-]\s*202[0-6])*\b(?!\s*[,/&|-]\s*202\d) |
+        (?:must\s+have\s+)?graduated\s+in\s+(?:202[0-6]|2024|2025|2026)\b(?!\s*[,/&|-]\s*202[7-9]) |
+        (?:must\s+have\s+)?completed\s+(?:graduation|degree)\s+(?:in|by)\s+(?:202[0-6]|2024|2025|2026)\b(?!\s*[,/&|-]\s*202[7-9]) |
         (?:candidates?\s+from\s+)?(?:202[0-6]|2024|2025|2026)\s+(?:batch\s+only|passouts?\s+only)
     )\b
     """,
@@ -189,6 +191,30 @@ _PLUS_EXPERIENCE_PATTERN: re.Pattern[str] = re.compile(
 )
 
 
+# When active (HireLens broad discovery export), skips single-user exclusions (e.g., Android)
+# and strict >=1.0 year experience rejections so HireLens evaluates per-user policies in Phase 3.
+_BROAD_DISCOVERY_MODE: ContextVar[bool] = ContextVar("_BROAD_DISCOVERY_MODE", default=False)
+_ANDROID_MASK_PATTERN = re.compile(r"(?i)\bandroid\b")
+_BROAD_MOBILE_INCLUDE_PATTERN = re.compile(
+    r"(?i)\b(?:android|ios|mobile)\s+(?:software\s+)?(?:engineer|developer|intern|trainee)\b"
+)
+
+
+@contextmanager
+def broad_discovery_mode(enabled: bool = True) -> Iterator[None]:
+    """Temporarily toggle broad tech discovery mode for multi-user HireLens export."""
+    token = _BROAD_DISCOVERY_MODE.set(enabled)
+    try:
+        yield
+    finally:
+        _BROAD_DISCOVERY_MODE.reset(token)
+
+
+def is_broad_discovery_mode() -> bool:
+    """Return True when running inside broad multi-user discovery export."""
+    return _BROAD_DISCOVERY_MODE.get()
+
+
 def requires_experienced_candidate(content: str) -> bool:
     """Check if job description demands experienced candidates (>= 1 year experience, not starting from 0).
 
@@ -196,6 +222,8 @@ def requires_experienced_candidate(content: str) -> bool:
     Genuine entry-level/fresher roles that start from 0 (0-1 yrs, 0-2 yrs, 0-N yrs), or that explicitly welcome
     2027 batch / new graduates / freshers, return False.
     """
+    if _BROAD_DISCOVERY_MODE.get():
+        return False
     if not content or not content.strip():
         return False
     unescaped = html.unescape(content)
@@ -287,13 +315,21 @@ def matches_target_title(title: str) -> bool:
 
     # Mask "Member of Technical Staff" temporarily so "Staff" exclusion rule doesn't falsely flag MTS 1
     sanitized_for_exclusion = _MTS_MASK_PATTERN.sub("mts_role", clean_title)
+    broad_mode = _BROAD_DISCOVERY_MODE.get()
+    if broad_mode:
+        # Never apply single-user Android exclusion during broad HireLens discovery
+        sanitized_for_exclusion = _ANDROID_MASK_PATTERN.sub("mobile_eng", sanitized_for_exclusion)
 
     # If any exclusion keyword/numeral matches, immediately disqualify
     if EXCLUDE_TITLE_PATTERN.search(sanitized_for_exclusion):
         return False
 
     # Check if positive entry-level pattern matches
-    return bool(INCLUDE_TITLE_PATTERN.search(clean_title))
+    if INCLUDE_TITLE_PATTERN.search(clean_title):
+        return True
+    if broad_mode and _BROAD_MOBILE_INCLUDE_PATTERN.search(clean_title):
+        return True
+    return False
 
 
 INDIA_LOCATION_KEYWORDS: tuple[str, ...] = (

@@ -37,17 +37,43 @@ class DummyBridgeHandler(BridgeHTTPRequestHandler):
         pass
 
 
-def test_candidate_profile_defaults():
+def test_candidate_profile_defaults(monkeypatch, tmp_path):
+    custom_profile = tmp_path / "candidate_profile.json"
+    custom_profile.write_text(
+        json.dumps(
+            {
+                "first_name": "Alex",
+                "last_name": "Rivera",
+                "email": "alex.rivera@example.com",
+                "phone": "+91 9000000000",
+                "linkedin": "https://linkedin.com/in/alex-rivera",
+                "github": "https://github.com/alex-rivera",
+                "core_stack": ["Java", "Spring Boot"],
+                "work_history": [
+                    {
+                        "company": "Example Corp",
+                        "job_title": "Full Stack Developer Intern",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    import tools.autofill_engine as ae
+
+    monkeypatch.setattr(ae, "PROFILE_STORE_PATH", custom_profile)
+    monkeypatch.setenv("CANDIDATE_EMAIL", "alex.override@example.com")
+
     profile = get_candidate_profile()
-    assert profile["first_name"] == "Chinmay"
-    assert profile["last_name"] == "Maheshwari"
-    assert "chinmaymaheshwari.it27@gmail.com" in profile["email"]
-    assert "9460449962" in profile["phone"]
+    assert profile["first_name"] == "Alex"
+    assert profile["last_name"] == "Rivera"
+    assert profile["email"] == "alex.override@example.com"
+    assert "9000000000" in profile["phone"]
     assert "linkedin.com" in profile["linkedin"]
     assert "github.com" in profile["github"]
     assert "Java" in profile["core_stack"]
-    assert len(profile["work_history"]) >= 1
-    assert profile["work_history"][0]["company"] == "Yinolite Solution"
+    assert len(profile["work_history"]) == 1
+    assert profile["work_history"][0]["company"] == "Example Corp"
     assert profile["work_history"][0]["job_title"] == "Full Stack Developer Intern"
 
 
@@ -93,14 +119,19 @@ def test_answer_screening_question_wrapper():
     assert len(res["answer"]) > 10
 
 
-def test_bridge_get_candidate_profile():
+def test_bridge_get_candidate_profile(monkeypatch, tmp_path):
+    custom_profile = tmp_path / "candidate_profile.json"
+    custom_profile.write_text(json.dumps({"first_name": "Alex"}), encoding="utf-8")
+    import tools.autofill_engine as ae
+
+    monkeypatch.setattr(ae, "PROFILE_STORE_PATH", custom_profile)
     handler = DummyBridgeHandler(method="GET", path="/candidate_profile")
     handler.handle_get_candidate_profile()
 
     assert handler.status_code == 200
     res = json.loads(handler.wfile.getvalue().decode("utf-8"))
     assert res["success"] is True
-    assert res["profile"]["first_name"] == "Chinmay"
+    assert res["profile"]["first_name"] == "Alex"
 
 
 def test_bridge_answer_screening_question():

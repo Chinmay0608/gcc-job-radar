@@ -78,8 +78,8 @@ def export_github_dossier(kb: Dict[str, Any], out_path: Optional[Path] = None) -
     """Generates builder/github_dossier.md from knowledge base projects and candidate facts."""
     target = out_path or DOSSIER_MD_PATH
     candidate = kb.get("candidate", {})
-    name = candidate.get("name", "Chinmay Maheshwari")
-    gh_handle = candidate.get("links", {}).get("github_primary", "").rstrip("/").split("/")[-1] or "Chinmay0608"
+    name = candidate.get("name", "Candidate")
+    gh_handle = candidate.get("links", {}).get("github_primary", "").rstrip("/").split("/")[-1] or "candidate"
 
     lines = [
         f"# VERIFIED GITHUB PROJECT DOSSIER — {name} (@{gh_handle})",
@@ -135,37 +135,42 @@ def export_candidate_profile(kb: Dict[str, Any], out_path: Optional[Path] = None
     candidate = kb.get("candidate", {})
     edu = candidate.get("education", {})
     links = candidate.get("links", {})
-    name_parts = candidate.get("name", "Chinmay Maheshwari").split()
-    first_name = name_parts[0] if name_parts else "Chinmay"
-    last_name = " ".join(name_parts[1:]) if len(name_parts) > 1 else "Maheshwari"
+    name_parts = str(candidate.get("name") or "").split()
+    first_name = name_parts[0] if name_parts else ""
+    last_name = " ".join(name_parts[1:]) if len(name_parts) > 1 else ""
+
+    city = str(candidate.get("city") or "")
+    state = str(candidate.get("state") or "")
+    country = str(candidate.get("country") or "India")
+    address_parts = [p for p in (city, state, country) if p]
 
     profile_data = {
         "first_name": first_name,
         "last_name": last_name,
-        "full_name": candidate.get("name", "Chinmay Maheshwari"),
-        "email": candidate.get("email", "chinmaymaheshwari.it27@gmail.com"),
-        "phone": candidate.get("phone", "+91 9460449962"),
-        "phone_national": candidate.get("phone_national", "9460449962"),
-        "city": candidate.get("city", "Jaipur"),
-        "state": candidate.get("state", "Rajasthan"),
-        "country": candidate.get("country", "India"),
-        "location": candidate.get("location", "Jaipur, India"),
-        "address": f"{candidate.get('city', 'Jaipur')}, {candidate.get('state', 'Rajasthan')}, {candidate.get('country', 'India')}",
-        "linkedin": links.get("linkedin", "https://www.linkedin.com/in/chinmay8064/"),
-        "github": links.get("github_primary", "https://github.com/Chinmay0608"),
-        "portfolio": links.get("github_secondary", "https://github.com/Chinmay468"),
-        "degree": edu.get("degree", "B.Tech in Information Technology"),
+        "full_name": candidate.get("name", ""),
+        "email": candidate.get("email", ""),
+        "phone": candidate.get("phone", ""),
+        "phone_national": candidate.get("phone_national", ""),
+        "city": city,
+        "state": state,
+        "country": country,
+        "location": candidate.get("location", ", ".join([p for p in (city, country) if p])),
+        "address": ", ".join(address_parts),
+        "linkedin": links.get("linkedin", ""),
+        "github": links.get("github_primary", ""),
+        "portfolio": links.get("github_secondary", ""),
+        "degree": edu.get("degree", ""),
         "degree_type": "Bachelor's Degree",
-        "field_of_study": "Information Technology",
-        "school": edu.get("institution", "Jaipur Engineering College and Research Centre"),
-        "university": edu.get("institution", "Jaipur Engineering College and Research Centre"),
-        "graduation_year": str(edu.get("graduation_batch", "2027")),
-        "graduation_month": "June",
-        "gpa": str(edu.get("cgpa", "8.8")),
+        "field_of_study": edu.get("field_of_study", ""),
+        "school": edu.get("institution", ""),
+        "university": edu.get("institution", ""),
+        "graduation_year": str(edu.get("graduation_batch", "")),
+        "graduation_month": str(edu.get("graduation_month", "June")),
+        "gpa": str(edu.get("cgpa", "")),
         "gpa_max": str(edu.get("cgpa_scale", "10.0")),
-        "current_company": "Self-Employed / Student",
+        "current_company": "Student",
         "current_title": "Software Engineer Intern",
-        "total_experience_years": "1",
+        "total_experience_years": "0",
         "notice_period": "Immediate",
         "notice_period_days": "0",
         "authorized_in_country": "Yes",

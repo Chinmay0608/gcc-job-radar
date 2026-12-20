@@ -13,6 +13,7 @@ Provides HTTP REST endpoints on http://127.0.0.1:8765 for:
 from __future__ import annotations
 
 import difflib
+import hmac
 import http.server
 import json
 import logging
@@ -64,7 +65,8 @@ load_dotenv_if_present()
 
 BUILDER_DIR = PROJECT_ROOT / "builder"
 MASTER_RESUME_PATH = BUILDER_DIR / "master_resume.tex"
-OUTPUT_DIR = BUILDER_DIR / "output"
+OUTPUT_DIR = PROJECT_ROOT / "tailored"
+LEGACY_OUTPUT_DIR = BUILDER_DIR / "output"
 OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
 
 # Ensure resume.cls and master_resume.pdf are available in output directory
@@ -87,17 +89,77 @@ if MASTER_PDF_SOURCE.exists():
 PORT = 8765
 
 
+_ALLOWED_ORIGIN_RE = re.compile(
+    r"^(?:chrome-extension://[a-z]{32}|https?://(?:localhost|127\.0\.0\.1)(?::\d{1,5})?)$",
+    re.IGNORECASE,
+)
+
+
+def _get_candidate_file_prefix() -> str:
+    """Resolve non-hardcoded candidate file prefix from env or data/candidate_profile.json."""
+    raw_name = (os.getenv("CANDIDATE_NAME") or "").strip()
+    if not raw_name:
+        profile_path = PROJECT_ROOT / "data" / "candidate_profile.json"
+        if profile_path.is_file():
+            try:
+                data = json.loads(profile_path.read_text(encoding="utf-8"))
+                raw_name = str(data.get("full_name") or "").strip()
+            except Exception:
+                pass
+    clean = re.sub(r"[^a-zA-Z0-9_\-]", "_", raw_name).strip("_")
+    return clean or "Candidate"
+
+
 class BridgeHTTPRequestHandler(http.server.BaseHTTPRequestHandler):
-    """Handles requests from the Chrome Extension with full CORS support."""
+    """Handles requests from local extension clients with strict CORS & size bounds."""
+
+    MAX_BODY_BYTES = 2 * 1024 * 1024
+
+    def _get_allowed_origin(self) -> tuple[Optional[str], bool]:
+        """Return (origin, allowed). No Origin header is allowed for non-browser CLI tools."""
+        origin = (self.headers.get("Origin") or "").strip()
+        if not origin:
+            return None, True
+        return origin, bool(_ALLOWED_ORIGIN_RE.match(origin))
+
+    def _is_authorized(self) -> bool:
+        """If EXTENSION_BRIDGE_TOKEN is configured, require matching Bearer/X-Bridge-Token."""
+        expected = (os.getenv("EXTENSION_BRIDGE_TOKEN") or "").strip()
+        if not expected:
+            return True
+        auth = (self.headers.get("Authorization") or "").strip()
+        bearer = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        header_tok = (self.headers.get("X-Bridge-Token") or "").strip()
+        candidate = bearer or header_tok
+        return bool(candidate) and hmac.compare_digest(candidate, expected)
+
+    def _reject_if_disallowed(self, require_token: bool = True) -> bool:
+        """Reject untrusted browser Origins and unauthorized callers with 403."""
+        _, origin_ok = self._get_allowed_origin()
+        if not origin_ok:
+            self._send_json(403, {"error": "Origin not allowed"})
+            return True
+        if require_token and not self._is_authorized():
+            self._send_json(403, {"error": "Unauthorized bridge request"})
+            return True
+        return False
 
     def _set_cors_headers(self, content_type: str = "application/json"):
         self.send_header("Content-Type", content_type)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        origin, origin_ok = self._get_allowed_origin()
+        if origin and origin_ok:
+            self.send_header("Access-Control-Allow-Origin", origin)
+            self.send_header("Vary", "Origin")
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Bridge-Token, X-Requested-With")
 
     def do_OPTIONS(self):
         """Respond to CORS preflight checks."""
+        _, origin_ok = self._get_allowed_origin()
+        if not origin_ok:
+            self.send_response(403)
+            self.end_headers()
+            return
         self.send_response(204)
         self._set_cors_headers()
         self.end_headers()
@@ -111,12 +173,19 @@ class BridgeHTTPRequestHandler(http.server.BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def _read_json_body(self) -> Dict[str, Any]:
-        content_length = int(self.headers.get("Content-Length", 0))
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            content_length = int(raw_len)
+        except (TypeError, ValueError):
+            raise ValueError("Invalid Content-Length header")
         if content_length <= 0:
             return {}
+        if content_length > self.MAX_BODY_BYTES:
+            raise ValueError("Request body exceeds maximum allowed size")
         raw = self.rfile.read(content_length).decode("utf-8", errors="replace")
         try:
-            return json.loads(raw)
+            parsed = json.loads(raw)
+            return parsed if isinstance(parsed, dict) else {}
         except json.JSONDecodeError:
             return {}
 
@@ -125,14 +194,20 @@ class BridgeHTTPRequestHandler(http.server.BaseHTTPRequestHandler):
         path = url_parts.path
 
         if path in ("/", "/health", "/status"):
+            if self._reject_if_disallowed(require_token=False):
+                return
             self.send_response(200)
             self._set_cors_headers("application/json")
             self.send_header("Content-Length", "0")
             self.end_headers()
         elif path.startswith("/download/"):
+            if self._reject_if_disallowed(require_token=True):
+                return
             filename = urllib.parse.unquote(path[len("/download/"):].strip())
             self.handle_download(filename, as_attachment=True, head_only=True)
         elif path.startswith("/view/"):
+            if self._reject_if_disallowed(require_token=True):
+                return
             filename = urllib.parse.unquote(path[len("/view/"):].strip())
             self.handle_download(filename, as_attachment=False, head_only=True)
         else:
@@ -145,59 +220,76 @@ class BridgeHTTPRequestHandler(http.server.BaseHTTPRequestHandler):
         path = url_parts.path
 
         if path in ("/", "/health", "/status"):
+            if self._reject_if_disallowed(require_token=False):
+                return
             self.handle_health()
         elif path == "/lookup_company":
+            if self._reject_if_disallowed(require_token=True):
+                return
             query_params = urllib.parse.parse_qs(url_parts.query)
             company = query_params.get("company", [""])[0]
             title = query_params.get("title", [""])[0]
             url = query_params.get("url", [""])[0]
             self.handle_lookup_company(company, title, url)
         elif path.startswith("/download/"):
+            if self._reject_if_disallowed(require_token=True):
+                return
             filename = urllib.parse.unquote(path[len("/download/"):].strip())
             self.handle_download(filename, as_attachment=True)
         elif path.startswith("/view/"):
+            if self._reject_if_disallowed(require_token=True):
+                return
             filename = urllib.parse.unquote(path[len("/view/"):].strip())
             self.handle_download(filename, as_attachment=False)
         elif path == "/candidate_profile":
+            if self._reject_if_disallowed(require_token=True):
+                return
             self.handle_get_candidate_profile()
         elif path == "/knowledge_base":
+            if self._reject_if_disallowed(require_token=True):
+                return
             self.handle_get_knowledge_base()
         else:
             self._send_json(404, {"error": "Not Found", "path": path})
 
     def do_POST(self):
+        if self._reject_if_disallowed(require_token=True):
+            return
         url_parts = urllib.parse.urlparse(self.path)
         path = url_parts.path
 
-        if path == "/evaluate":
-            self.handle_evaluate()
-        elif path == "/lookup_company":
-            body = self._read_json_body()
-            self.handle_lookup_company(
-                body.get("company", ""),
-                body.get("title", ""),
-                body.get("url", ""),
-            )
-        elif path == "/tailor":
-            self.handle_tailor()
-        elif path == "/refine":
-            self.handle_refine()
-        elif path == "/record_job":
-            self.handle_record_job()
-        elif path == "/dismiss":
-            self.handle_dismiss()
-        elif path == "/generate_outreach":
-            self.handle_generate_outreach()
-        elif path == "/candidate_profile":
-            self.handle_save_candidate_profile()
-        elif path == "/answer_screening_question":
-            self.handle_answer_screening_question()
-        elif path == "/knowledge_base":
-            self.handle_save_knowledge_base()
-        elif path == "/knowledge_base/sync":
-            self.handle_sync_knowledge_base()
-        else:
-            self._send_json(404, {"error": "Not Found", "path": path})
+        try:
+            if path == "/evaluate":
+                self.handle_evaluate()
+            elif path == "/lookup_company":
+                body = self._read_json_body()
+                self.handle_lookup_company(
+                    body.get("company", ""),
+                    body.get("title", ""),
+                    body.get("url", ""),
+                )
+            elif path == "/tailor":
+                self.handle_tailor()
+            elif path == "/refine":
+                self.handle_refine()
+            elif path == "/record_job":
+                self.handle_record_job()
+            elif path == "/dismiss":
+                self.handle_dismiss()
+            elif path == "/generate_outreach":
+                self.handle_generate_outreach()
+            elif path == "/candidate_profile":
+                self.handle_save_candidate_profile()
+            elif path == "/answer_screening_question":
+                self.handle_answer_screening_question()
+            elif path == "/knowledge_base":
+                self.handle_save_knowledge_base()
+            elif path == "/knowledge_base/sync":
+                self.handle_sync_knowledge_base()
+            else:
+                self._send_json(404, {"error": "Not Found", "path": path})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
 
     def handle_health(self):
         """Returns health and readiness status."""
@@ -347,7 +439,7 @@ class BridgeHTTPRequestHandler(http.server.BaseHTTPRequestHandler):
         # 2. Sanitize filename & save .tex
         clean_comp = re.sub(r"[^a-zA-Z0-9_\-]", "_", company).strip("_") or "Tailored"
         clean_role = re.sub(r"[^a-zA-Z0-9_\-]", "_", role).strip("_") or "SWE"
-        base_name = f"Chinmay_Maheshwari_{clean_comp}_{clean_role}"
+        base_name = f"{_get_candidate_file_prefix()}_{clean_comp}_{clean_role}"
         tex_filename = f"{base_name}.tex"
         pdf_filename = f"{base_name}.pdf"
 
@@ -407,7 +499,7 @@ class BridgeHTTPRequestHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(400, {"error": "Missing 'feedback' text in request."})
             return
 
-        base_name = os.path.splitext(os.path.basename(filename))[0] if filename else f"Chinmay_Maheshwari_{company}_{role}"
+        base_name = os.path.splitext(os.path.basename(filename))[0] if filename else f"{_get_candidate_file_prefix()}_{company}_{role}"
         base_name = re.sub(r"[^a-zA-Z0-9_\-]", "_", base_name).strip("_")
         tex_path = OUTPUT_DIR / f"{base_name}.tex"
         pdf_path = OUTPUT_DIR / f"{base_name}.pdf"
@@ -472,13 +564,21 @@ class BridgeHTTPRequestHandler(http.server.BaseHTTPRequestHandler):
 
     def handle_download(self, filename: str, as_attachment: bool = True, head_only: bool = False):
         """Serves compiled PDF directly to browser with full Range header support for Chrome PDF Viewer."""
-        # Prevent directory traversal
+        # Prevent directory traversal and restrict to safe tailored artifacts
         safe_name = os.path.basename(filename)
+        if not safe_name or Path(safe_name).suffix.lower() not in (".pdf", ".tex"):
+            self._send_json(403, {"error": "Access denied for requested file type"})
+            return
+
         file_path = OUTPUT_DIR / safe_name
         if not file_path.exists() or not file_path.is_file():
-            fallback_path = BUILDER_DIR / safe_name
-            if fallback_path.exists() and fallback_path.is_file():
-                file_path = fallback_path
+            legacy_path = LEGACY_OUTPUT_DIR / safe_name
+            if legacy_path.exists() and legacy_path.is_file():
+                file_path = legacy_path
+            elif safe_name == "master_resume.pdf":
+                fallback_path = BUILDER_DIR / safe_name
+                if fallback_path.exists() and fallback_path.is_file():
+                    file_path = fallback_path
 
         if not file_path.exists() or not file_path.is_file():
             if head_only:
@@ -777,7 +877,7 @@ def run_bridge(port: int = PORT):
     print("=" * 70)
     print(f"🚀 GCC Job Radar Chrome Extension Bridge running on http://127.0.0.1:{port}")
     print("   - Health check:     http://127.0.0.1:8765/health")
-    print("   - PDF output dir:   builder/output/")
+    print("   - PDF output dir:   tailored/ (with builder/output/ fallback)")
     print("   - Tectonic engine:  tools/bin/tectonic.exe")
     print("=" * 70)
 

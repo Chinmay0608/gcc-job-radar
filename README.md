@@ -21,7 +21,7 @@
 - **Strict Level & Location Filters**: Surfaces entry-level roles (SDE-1, Junior Software Engineer, Associate, Fresher, Intern) while strictly filtering out Senior, Lead, Staff, Principal, Architect, Manager, and Roman/numeric levels II through VI. Covers Indian tech hubs (Bengaluru, Hyderabad, Pune, Gurgaon, Noida, Mumbai, Chennai, Delhi NCR) and India Remote.
 - **Stack-Relevance Scoring Engine**: 
   - Automatically calculates bounded **0–100 relevance scores (`[pts]`)** for each role matching modern backend and full-stack profiles: **Java / Spring Boot 3, MERN (MongoDB, Express, React, Node.js), Kafka, MySQL, Docker, JWT, GitHub Actions**.
-  - Color-coded scores in terminal output (Green for 80+, Yellow for 60–79, Dim/Gray for <60).
+  - Color-coded scores in terminal output (Green for `70+`, Yellow for `40–69`, Cyan for `1–39`, Dim for `0`).
   - Penalizes non-stack roles (e.g. pure iOS, Ruby, Embedded) when target stack keywords are absent.
 - **Application Tracking & Stale Follow-up Pipeline**:
   - Full application lifecycle tracking: `NEW` ➔ `APPLIED` ➔ `INTERVIEWING` / `REJECTED` / `DISMISSED`.
@@ -50,18 +50,131 @@
 
 ---
 
-## Installation
+## Quick Start (Verifiable Setup)
+
+Requires **Python 3.10+**. No API keys or `.env` configuration are required for basic ATS scanning.
+
+### 1. Clone and Install
 
 ```bash
-# Clone the repository
-git clone https://github.com/Chinmay0608/Project_Beta.git gcc-job-radar
+git clone https://github.com/Chinmay468/gcc-job-radar.git
 cd gcc-job-radar
 
-# Install in editable mode
-pip install -e .
+# Create and activate a virtual environment
+python -m venv .venv
+# Linux / macOS:
+source .venv/bin/activate
+# Windows PowerShell:
+# .venv\Scripts\Activate.ps1
 
-# Or with development dependencies for testing
+# Install package and test dependencies
 pip install -e ".[dev]"
+```
+
+### 2. Verify CLI Installation
+
+```bash
+gcc-job-radar --version
+# Expected: gcc-job-radar version 0.1.0
+
+gcc-job-radar --help
+```
+
+### 3. Run a Fast Scoped Verification Scan
+
+Use `--company` with an isolated `--db` file so you can test a live ATS scan and JSON export without touching your main `gcc_jobs.db`:
+
+```bash
+# Scan a single company board and export results
+gcc-job-radar --company databricks --db ./verify_radar.db --json ./verify_openings.json
+
+# Inspect the local SQLite database statistics created by the scan
+gcc-job-radar --stats --db ./verify_radar.db
+
+# Clean up verification artifacts when done
+rm -f ./verify_radar.db ./verify_openings.json
+```
+
+> **Windows PowerShell cleanup:** `Remove-Item .\verify_radar.db, .\verify_openings.json -ErrorAction SilentlyContinue`
+
+### 4. Verify the Test Suite
+
+```bash
+pytest tests/test_cli.py -v
+```
+
+---
+
+## Sample Output
+
+### 1. Scoped Company Scan (Illustrative Terminal Output)
+
+Running `gcc-job-radar --company databricks --db ./verify_radar.db` renders a Rich banner, progress bar, scored table, and direct apply links (actual rows vary with live openings on the company's ATS board):
+
+```text
+╭───────────────────────── GCC JOB RADAR - INDIA TECH ─────────────────────────╮
+│                                                                              │
+│  Target: Verified Entry-Level Tech Roles (SDE-1, Junior Engineer,            │
+│  Associate, Fresher, Tech Intern)                                            │
+│  Hubs: Bengaluru, Hyderabad, Pune, Gurgaon, Noida, Mumbai, Chennai, Remote   │
+│  India                                                                       │
+│  Coverage: Monitoring 1 tier-1 foreign GCCs & US/EU tech enterprises across  │
+│  canonical ATS APIs (Greenhouse, Lever, Ashby, Workday, SmartRecruiters)     │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+
+  Scan completed! ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ 100% 0:00:01
+
+Verified Entry-Level Openings (1)
+╭────┬───────┬────────────┬─────────────────────┬──────────────────┬────────────┬────────────┬───────────────────────────────────────────────────────╮
+│ ID │ Score │ Company    │ Position            │ Location         │    ATS     │    Date    │ Apply Link                                            │
+├────┼───────┼────────────┼─────────────────────┼──────────────────┼────────────┼────────────┼───────────────────────────────────────────────────────┤
+│  1 │    75 │ Databricks │ Software Engineer 1 │ Bengaluru, India │ GREENHOUSE │ 2026-09-01 │ https://boards.greenhouse.io/databricks/jobs/101      │
+╰────┴───────┴────────────┴─────────────────────┴──────────────────┴────────────┴────────────┴───────────────────────────────────────────────────────╯
+
+Direct Apply Links:
+  1. [75 pts] Databricks - Software Engineer 1
+     https://boards.greenhouse.io/databricks/jobs/101 (Apply on ATS)
+     Direct search fallback: https://www.google.com/search?q=%22Databricks%22+%22Software+Engineer+1%22+careers+jobs+apply
+
+[+] Found 1 active entry-level opening(s).
+```
+
+When `--new-only` finds no unseen openings since the previous run, the summary panel prints:
+
+```text
+╭──────────────────────────────── Scan Summary ────────────────────────────────╮
+│                                                                              │
+│  No newly discovered entry-level roles since your last scan.                 │
+│                                                                              │
+│  - Any existing roles are already tracked in your local database.            │
+│  - Run without `--new-only` to view all currently active matching postings.  │
+│  - Check again later or schedule periodic runs to catch new openings as      │
+│  soon as they are posted.                                                    │
+│                                                                              │
+╰──────────────────────────────────────────────────────────────────────────────╯
+```
+
+### 2. Database Statistics (`gcc-job-radar --stats --db ./verify_radar.db`)
+
+```text
+╭────────────────────── GCC Job Radar - Database Statistics ──────────────────────╮
+│                                                                                 │
+│  Total Historically Tracked Roles: 1                                            │
+│  First Recorded: 2026-09-01 10:15:00 | Last Active: 2026-09-01 10:15:00         │
+│  Database Location: verify_radar.db                                             │
+│                                                                                 │
+╰─────────────────────────────────────────────────────────────────────────────────╯
+
+     Application Pipeline Status
+ Status                        Count   Percentage
+ ─────────────────────────────────────────────────
+ NEW (Unapplied)                   1       100.0%
+ APPLIED (Awaiting Follow-up)      0         0.0%
+ INTERVIEWING                      0         0.0%
+ REJECTED                          0         0.0%
+ DISMISSED                         0         0.0%
+ NEEDS_RESOLVE                     0         0.0%
 ```
 
 ---
@@ -71,7 +184,7 @@ pip install -e ".[dev]"
 ### 1. Scanning for Roles
 
 ```bash
-# Full scan across all 150+ configured companies
+# Full scan across all configured companies
 gcc-job-radar
 
 # Scan a single company
@@ -260,7 +373,13 @@ Run the full automated test suite using `pytest`:
 pytest -v
 ```
 
-Linting and code quality:
+Or verify just the CLI tests:
+
+```bash
+pytest tests/test_cli.py -v
+```
+
+Optional linting (if `pyflakes` is installed):
 ```bash
 pyflakes gcc_job_radar tools tests
 ```

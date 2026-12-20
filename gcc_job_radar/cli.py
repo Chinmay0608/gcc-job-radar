@@ -283,7 +283,7 @@ def scan(
             )
             raise typer.Exit(code=1)
 
-    if is_turso_configured():
+    if db_path is None and is_turso_configured():
         console.print("[dim]Syncing latest state from Turso Cloud Database...[/dim]")
         sync_turso(db_path=db_path, direction="pull")
 
@@ -368,7 +368,7 @@ def scan(
             )
         )
 
-    if is_turso_configured():
+    if db_path is None and is_turso_configured():
         console.print("[dim]Syncing scan results to Turso Cloud Database...[/dim]")
         sync_turso(db_path=db_path, direction="push")
 
@@ -1233,6 +1233,166 @@ def main(
             json_path=json_path,
             csv_path=csv_path,
         )
+
+
+@app.command("export-hirelens")
+def export_hirelens_command(
+    output_json: Optional[Path] = typer.Option(
+        None,
+        "--output-json",
+        help="Write NormalizedJobBatchV1 payload to a local JSON file (dry-run).",
+    ),
+    ingest_url: Optional[str] = typer.Option(
+        None,
+        "--ingest-url",
+        envvar="HIRELENS_INGEST_URL",
+        help="HireLens internal ingestion endpoint URL (POST /api/internal/v1/apply/discovery/batches).",
+    ),
+    worker_id: str = typer.Option(
+        "gcc-job-radar-worker",
+        "--worker-id",
+        envvar="HIRELENS_WORKER_ID",
+        help="Worker identifier sent in X-HireLens-Worker-Id header.",
+    ),
+    ingest_secret: Optional[str] = typer.Option(
+        None,
+        "--ingest-secret",
+        envvar="HIRELENS_INTERNAL_INGEST_SECRET",
+        help="Shared HMAC-SHA256 secret for signing HireLens internal ingestion requests.",
+    ),
+    company: Optional[str] = typer.Option(
+        None,
+        "--company",
+        "-c",
+        help="Optional company name or board token filter.",
+    ),
+    provider: Optional[str] = typer.Option(
+        None,
+        "--provider",
+        "-p",
+        help="Optional ATS provider filter (greenhouse, lever, ashby, workday, etc.).",
+    ),
+    concurrency: int = typer.Option(
+        30,
+        "--concurrency",
+        help="Max concurrent ATS board requests.",
+    ),
+    fetch_descriptions: bool = typer.Option(
+        True,
+        "--fetch-descriptions/--no-fetch-descriptions",
+        help="Fetch full plain-text job descriptions where missing.",
+    ),
+    max_jobs: Optional[int] = typer.Option(
+        None,
+        "--max-jobs",
+        help="Optional cap on emitted jobs for bounded dry-runs.",
+    ),
+    chunk_size: int = typer.Option(
+        100,
+        "--chunk-size",
+        help="Max jobs per HTTP ingestion request (capped at 100).",
+    ),
+) -> None:
+    """Export broad normalized ATS job postings as NormalizedJobBatchV1 to JSON and/or HireLens."""
+    from gcc_job_radar.hirelens_exporter import (
+        push_batch_to_hirelens,
+        run_hirelens_discovery_export,
+        write_batch_to_json,
+    )
+
+    if output_json is None and not ingest_url:
+        console.print("[bold red]Error:[/bold red] Provide at least one of --output-json or --ingest-url.")
+        raise typer.Exit(code=2)
+
+    if ingest_url and not (ingest_secret and ingest_secret.strip()):
+        console.print(
+            "[bold red]Error:[/bold red] --ingest-secret or HIRELENS_INTERNAL_INGEST_SECRET is required with --ingest-url."
+        )
+        raise typer.Exit(code=2)
+
+    batch = asyncio.run(
+        run_hirelens_discovery_export(
+            company_filter=company,
+            provider_filter=provider,
+            concurrency=concurrency,
+            fetch_descriptions=fetch_descriptions,
+            max_jobs=max_jobs,
+        )
+    )
+
+    emitted = len(batch.get("jobs", []))
+    console.print(
+        f"[bold green][+][/bold green] Prepared NormalizedJobBatchV1 [cyan]{batch['batchId']}[/cyan] "
+        f"({emitted} job(s) from {batch['stats']['companiesScanned']} company board(s))."
+    )
+
+    if output_json is not None:
+        write_batch_to_json(batch, output_json)
+        console.print(f"[bold green][+][/bold green] Wrote dry-run batch JSON to [cyan]{output_json}[/cyan]")
+
+    if ingest_url:
+        results = asyncio.run(
+            push_batch_to_hirelens(
+                batch,
+                ingest_url=ingest_url,
+                secret=ingest_secret.strip(),
+                worker_id=worker_id,
+                max_chunk_size=chunk_size,
+            )
+        )
+        total_inserted = sum(int(r.get("insertedCount", 0)) for r in results)
+        total_updated = sum(int(r.get("updatedCount", 0)) for r in results)
+        total_dedup = sum(int(r.get("deduplicatedCount", 0)) for r in results)
+        console.print(
+            f"[bold green][+][/bold green] Pushed {len(results)} chunk(s) to HireLens: "
+            f"inserted={total_inserted}, updated={total_updated}, deduplicated={total_dedup}."
+        )
+
+
+@app.command("autopilot")
+def autopilot_cmd(
+    api_url: str = typer.Option(
+        "http://localhost:8080",
+        "--api-url",
+        envvar="HIRELENS_API_URL",
+        help="Base URL of your running HireLens backend (e.g. http://localhost:8080).",
+    ),
+    token: Optional[str] = typer.Option(
+        None,
+        "--token",
+        envvar="HIRELENS_AUTOPILOT_TOKEN",
+        help="User JWT or HireLens Extension/Pilot access token (from /apply/profile).",
+    ),
+    poll_interval: float = typer.Option(
+        3.0,
+        "--poll-interval",
+        help="Polling interval in seconds when waiting for active sessions or candidate replies.",
+    ),
+) -> None:
+    """Launch the local headful Chromium Playwright Autopilot runner for HireLens Apply."""
+    from gcc_job_radar.autopilot_runner import run_autopilot_loop
+
+    if not token or not token.strip():
+        console.print(
+            "[bold red]Error:[/bold red] Provide --token or set HIRELENS_AUTOPILOT_TOKEN "
+            "(generate a short-lived token in HireLens -> Profile & Memory)."
+        )
+        raise typer.Exit(code=2)
+
+    console.print(
+        f"[bold green][+][/bold green] Starting HireLens Apply Headful Autopilot against [cyan]{api_url}[/cyan] "
+        "(press Ctrl+C to stop)."
+    )
+    try:
+        asyncio.run(
+            run_autopilot_loop(
+                api_url=api_url,
+                token=token.strip(),
+                poll_interval_seconds=max(0.5, poll_interval),
+            )
+        )
+    except KeyboardInterrupt:
+        console.print("\n[yellow]Autopilot runner stopped cleanly.[/yellow]")
 
 
 if __name__ == "__main__":

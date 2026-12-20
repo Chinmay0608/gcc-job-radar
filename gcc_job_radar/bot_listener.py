@@ -685,22 +685,30 @@ async def handle_command(
         for a in adhoc_comps:
             cname = html.escape(str(a.get("company", "Company")))
             items.append(
-                f"• 🏢 <b>{cname}</b> — <i>Current opening dismissed (future roles will still be monitored)</i>"
+                f"• 🏢 <b>{cname}</b> — <i>Company suppressed (future alerts paused until restored)</i>"
             )
 
         total = len(dismissed_jobs) + len(adhoc_comps)
         comp_str = f" across {len(all_comps)} company/companies" if all_comps else ""
         if dismissed_jobs and not adhoc_comps:
             header = f"🗑️ <b>Dismissed {len(dismissed_jobs)} Job(s):</b>\n\n"
+            footer_note = (
+                "<i>💡 These specific roles won't be shown again. "
+                "Use <code>/restore &lt;id or company&gt;</code> to undo.</i>"
+            )
         elif not dismissed_jobs and adhoc_comps:
-            header = f"🗑️ <b>Dismissed {len(adhoc_comps)} Role Target(s):</b>\n\n"
+            header = f"🗑️ <b>Dismissed {len(adhoc_comps)} Company Target(s):</b>\n\n"
+            footer_note = (
+                "<i>💡 Future openings from these companies are suppressed from scans and digests. "
+                "Use <code>/restore &lt;company&gt;</code> to re-enable alerts.</i>"
+            )
         else:
             header = f"🗑️ <b>Dismissed {total} Target(s){comp_str}:</b>\n\n"
-        reply = (
-            header
-            + "\n".join(items)
-            + "\n\n<i>💡 These specific roles won't be shown again, but we will continue searching and alert you whenever these companies post new openings matching your criteria! Use <code>/restore &lt;id or company&gt;</code> to undo.</i>"
-        )
+            footer_note = (
+                "<i>💡 Dismissed jobs won't reappear, and ad-hoc company targets are suppressed from future scans. "
+                "Use <code>/restore &lt;id or company&gt;</code> to undo.</i>"
+            )
+        reply = header + "\n".join(items) + "\n\n" + footer_note
         await send_telegram_reply(bot_token, chat_id, reply, client)
 
     elif cmd == "/apply":
@@ -944,20 +952,6 @@ async def handle_command(
             + "\n".join(cards)
             + "\n\n💡 <i>Use <code>/restore &lt;id or company&gt;</code> to undo dismissal.</i>"
         )
-        await send_telegram_reply(bot_token, chat_id, reply, client)
-
-    elif cmd == "/applied":
-        applied_jobs = get_jobs_by_status("APPLIED", db_path=db_path)
-        if not applied_jobs:
-            await send_telegram_reply(
-                bot_token,
-                chat_id,
-                "ℹ️ <b>No Applied Roles Recorded</b>\n\nYou haven't marked any roles as applied yet. Use <code>/apply &lt;id or company&gt;</code>.",
-                client,
-            )
-            return
-
-        reply = format_jobs_html(applied_jobs, f"Your Applied Listings ({len(applied_jobs)})")
         await send_telegram_reply(bot_token, chat_id, reply, client)
 
     elif cmd in ("/email", "/emails", "/sync_emails"):
@@ -1407,10 +1401,11 @@ async def handle_callback_query(
 
         await send_telegram_chat_action(bot_token, chat_id, client, "typing")
 
-        # 1. Tailor resume (force=True to tailor upon explicit user request)
+        # 1. Tailor resume off the event loop (force=True to tailor upon explicit user request)
         tex_path, pdf_path = None, None
         try:
-            tex_path, pdf_path = tailor_resume_for_job(job_obj, force=True)
+            tailor_res = await asyncio.to_thread(tailor_resume_for_job, job_obj, force=True)
+            tex_path, pdf_path = tailor_res[0], tailor_res[1]
             if pdf_path and Path(pdf_path).is_file():
                 await send_telegram_document(
                     bot_token,

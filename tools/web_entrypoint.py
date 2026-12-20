@@ -122,18 +122,58 @@ class HealthCheckHandler(http.server.BaseHTTPRequestHandler):
         else:
             self._send_response_payload(404, {"error": "not found"}, write_body=False)
 
+    MAX_REQUEST_BYTES = 1_048_576  # 1 MiB cap against DoS/OOM
+
+    def _read_bounded_body(self) -> tuple[Optional[bytes], Optional[tuple[int, str]]]:
+        """Safely read request body up to MAX_REQUEST_BYTES."""
+        raw_len = self.headers.get("Content-Length", "0")
+        try:
+            content_length = int(raw_len)
+        except (TypeError, ValueError):
+            return None, (400, "invalid Content-Length header")
+        if content_length < 0:
+            return None, (400, "negative Content-Length header")
+        if content_length > self.MAX_REQUEST_BYTES:
+            return None, (413, "request payload too large")
+        if content_length == 0:
+            return b"", None
+        return self.rfile.read(content_length), None
+
+    def _get_notify_secret(self) -> str:
+        """Return configured secret required for /send and /notify endpoints."""
+        return (
+            os.getenv("NOTIFY_API_SECRET", "").strip()
+            or os.getenv("TELEGRAM_WEBHOOK_SECRET", "").strip()
+            or (getattr(self.server, "webhook_secret", "") or "").strip()
+        )
+
+    def _is_notify_authorized(self, expected_secret: str) -> bool:
+        """Verify Authorization: Bearer <secret> or X-Notify-Secret header."""
+        if not expected_secret:
+            return False
+        auth_header = (self.headers.get("Authorization") or "").strip()
+        bearer_token = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+        header_secret = (self.headers.get("X-Notify-Secret") or "").strip()
+        candidate = bearer_token or header_secret
+        return bool(candidate) and hmac.compare_digest(candidate, expected_secret)
+
     def do_POST(self) -> None:
         clean_path = self.path.split("?")[0].rstrip("/")
         if clean_path == "/webhook":
-            expected_secret = getattr(self.server, "webhook_secret", "") or ""
-            if expected_secret:
-                got_secret = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-                if not hmac.compare_digest(got_secret, expected_secret):
-                    self._send_response_payload(403, {"error": "invalid webhook secret"})
-                    return
+            expected_secret = (getattr(self.server, "webhook_secret", "") or "").strip()
+            if not expected_secret:
+                self._send_response_payload(503, {"error": "webhook secret not configured"})
+                return
+            got_secret = self.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+            if not hmac.compare_digest(got_secret, expected_secret):
+                self._send_response_payload(403, {"error": "invalid webhook secret"})
+                return
 
-            content_length = int(self.headers.get("Content-Length", 0))
-            raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
+            body_bytes, err = self._read_bounded_body()
+            if err is not None:
+                self._send_response_payload(err[0], {"error": err[1]})
+                return
+            raw_body = body_bytes.decode("utf-8", errors="replace") if body_bytes else "{}"
             try:
                 update = json.loads(raw_body)
                 if not isinstance(update, dict):
@@ -152,17 +192,43 @@ class HealthCheckHandler(http.server.BaseHTTPRequestHandler):
             return
 
         if clean_path in ("/send", "/notify"):
-            content_length = int(self.headers.get("Content-Length", 0))
-            raw_body = self.rfile.read(content_length).decode("utf-8")
+            expected_secret = self._get_notify_secret()
+            if not expected_secret:
+                self._send_response_payload(
+                    403,
+                    {"error": "Notification relay disabled: configure NOTIFY_API_SECRET or TELEGRAM_WEBHOOK_SECRET"},
+                )
+                return
+            if not self._is_notify_authorized(expected_secret):
+                self._send_response_payload(403, {"error": "unauthorized"})
+                return
+
+            body_bytes, err = self._read_bounded_body()
+            if err is not None:
+                self._send_response_payload(err[0], {"error": err[1]})
+                return
+            raw_body = body_bytes.decode("utf-8", errors="replace") if body_bytes else "{}"
             try:
                 data = json.loads(raw_body)
-                text = data.get("text", "")
-                chat_id = data.get("chat_id") or os.getenv("TELEGRAM_CHAT_ID")
-                bot_token = os.getenv("TELEGRAM_BOT_TOKEN")
-                if not text or not bot_token or not chat_id:
-                    self._send_response_payload(400, {"error": "Missing text or bot credentials"})
-                    return
+                if not isinstance(data, dict):
+                    raise ValueError("Payload must be a JSON object")
+            except Exception:
+                self._send_response_payload(400, {"error": "invalid json payload"})
+                return
 
+            text = data.get("text", "")
+            configured_chat_id = (os.getenv("TELEGRAM_CHAT_ID") or "").strip()
+            req_chat_id = str(data.get("chat_id") or "").strip()
+            if req_chat_id and configured_chat_id and req_chat_id != configured_chat_id:
+                self._send_response_payload(403, {"error": "chat_id not permitted"})
+                return
+            chat_id = configured_chat_id or req_chat_id
+            bot_token = (os.getenv("TELEGRAM_BOT_TOKEN") or "").strip()
+            if not text or not isinstance(text, str) or not bot_token or not chat_id:
+                self._send_response_payload(400, {"error": "Missing text or bot credentials"})
+                return
+
+            try:
                 import urllib.request
                 tg_url = f"https://api.telegram.org/bot{bot_token}/sendMessage"
                 payload = {
@@ -180,7 +246,8 @@ class HealthCheckHandler(http.server.BaseHTTPRequestHandler):
                     resp_data = json.loads(resp.read().decode("utf-8"))
                     self._send_response_payload(200, {"ok": True, "result": resp_data.get("result")})
             except Exception as exc:
-                self._send_response_payload(500, {"error": str(exc)})
+                logger.error("Failed relaying Telegram notification: %s", exc)
+                self._send_response_payload(502, {"error": "failed to deliver notification"})
         else:
             self._send_response_payload(404, {"error": "not found"})
 

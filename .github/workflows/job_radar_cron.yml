@@ -61,7 +61,7 @@ jobs:
       - name: Sync from Turso Cloud Database
         if: env.TURSO_DATABASE_URL != '' && env.TURSO_AUTH_TOKEN != ''
         run: |
-          python -m gcc_job_radar.turso_sync --pull || echo "Turso pull warning"
+          python -m gcc_job_radar.turso_sync --pull
 
       - name: Ingest Job Alert Emails
         if: env.EMAIL_USER != '' && env.EMAIL_PASSWORD != ''

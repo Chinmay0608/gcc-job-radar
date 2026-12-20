@@ -1,15 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "GCC Job Radar — JD Evaluator & Resume Tailor",
-  "version": "2.2.0",
-  "description": "Instantly evaluate job descriptions against your engineering stack and generate 1-click tailored PDF resumes locally via Tectonic (no Overleaf needed).",
+  "name": "HireLens Apply Extension",
+  "version": "3.0.0",
+  "description": "Authenticated HireLens Apply companion for extracting jobs, inspecting ATS forms, and filling only candidate-approved fields.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "GCC Job Radar & Resume Tailor",
+    "default_title": "HireLens Apply Extension",
     "default_icon": {
       "16": "icons/icon16.png",
       "48": "icons/icon48.png",
@@ -28,15 +28,38 @@
     "contextMenus"
   ],
   "host_permissions": [
-    "http://127.0.0.1:8765/*",
-    "http://localhost:8765/*"
+    "*://*.greenhouse.io/*",
+    "*://*.lever.co/*",
+    "*://*.ashbyhq.com/*",
+    "*://*.myworkdayjobs.com/*",
+    "*://*.smartrecruiters.com/*",
+    "*://*.linkedin.com/*",
+    "*://*.indeed.com/*",
+    "*://*.naukri.com/*",
+    "*://*.wellfound.com/*",
+    "*://*.instahyre.com/*",
+    "http://localhost:18080/*",
+    "http://localhost:8080/*",
+    "http://127.0.0.1:18080/*",
+    "http://127.0.0.1:8080/*"
   ],
   "background": {
     "service_worker": "background.js"
   },
   "content_scripts": [
     {
-      "matches": ["<all_urls>"],
+      "matches": [
+        "*://*.greenhouse.io/*",
+        "*://*.lever.co/*",
+        "*://*.ashbyhq.com/*",
+        "*://*.myworkdayjobs.com/*",
+        "*://*.smartrecruiters.com/*",
+        "*://*.linkedin.com/*",
+        "*://*.indeed.com/*",
+        "*://*.naukri.com/*",
+        "*://*.wellfound.com/*",
+        "*://*.instahyre.com/*"
+      ],
       "js": ["content.js"],
       "run_at": "document_idle"
     }

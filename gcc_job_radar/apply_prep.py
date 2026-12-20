@@ -69,30 +69,33 @@ class FormPrepResult:
 
 
 def load_candidate_profile() -> dict[str, Any]:
-    """Load candidate details from profile.json or environment variables."""
+    """Load candidate details from data/candidate_profile.json, profile.json, or environment variables."""
     profile: dict[str, Any] = {
-        "name": "Chinmay Maheshwari",
-        "first_name": "Chinmay",
-        "last_name": "Maheshwari",
-        "email": "chinmaymaheshwari.it27@gmail.com",
-        "phone": "+91 9460449962",
-        "location": "Udaipur, India",
-        "linkedin": "https://linkedin.com/in/chinmay8064/",
-        "github": "https://github.com/Chinmay0608",
-        "portfolio": "https://portfolio-olive-nine-39.vercel.app",
-        "degree": "Bachelor of Technology in Information Technology",
-        "college": "Jaipur Engineering College and Research Centre",
-        "graduation": "Expected May/June 2027",
-        "cgpa": "8.8",
+        "name": "",
+        "first_name": "",
+        "last_name": "",
+        "email": "",
+        "phone": "",
+        "location": "",
+        "linkedin": "",
+        "github": "",
+        "portfolio": "",
+        "degree": "",
+        "college": "",
+        "graduation": "",
+        "cgpa": "",
         "work_authorization": "Yes, legally authorized to work in India",
         "visa_sponsorship": "No visa sponsorship required in India",
-        "notice_period": "Immediate / Available upon graduation May 2027",
+        "notice_period": "Immediate",
     }
 
+    root_dir = Path(__file__).resolve().parent.parent
     candidates = [
-        Path(os.getenv("CANDIDATE_PROFILE_PATH", "")),
+        Path(os.getenv("CANDIDATE_PROFILE_PATH", "")) if os.getenv("CANDIDATE_PROFILE_PATH") else None,
+        Path("data/candidate_profile.json"),
+        root_dir / "data" / "candidate_profile.json",
         Path("builder/job_toolkit/profile.json"),
-        Path(__file__).resolve().parent.parent / "builder" / "job_toolkit" / "profile.json",
+        root_dir / "builder" / "job_toolkit" / "profile.json",
         Path("profile.json"),
     ]
     for p in candidates:
@@ -102,8 +105,17 @@ def load_candidate_profile() -> dict[str, Any]:
                     data = json.load(f)
                     if isinstance(data, dict):
                         profile.update(data)
-                        if "name" in data and "first_name" not in data:
-                            parts = str(data["name"]).strip().split()
+                        if not profile.get("name") and data.get("full_name"):
+                            profile["name"] = str(data["full_name"]).strip()
+                        if not profile.get("college") and (data.get("school") or data.get("university")):
+                            profile["college"] = str(data.get("school") or data.get("university")).strip()
+                        if not profile.get("cgpa") and data.get("gpa"):
+                            profile["cgpa"] = str(data["gpa"]).strip()
+                        if not profile.get("graduation") and data.get("graduation_year"):
+                            grad_m = str(data.get("graduation_month") or "").strip()
+                            profile["graduation"] = f"{grad_m} {data['graduation_year']}".strip()
+                        if profile.get("name") and not profile.get("first_name"):
+                            parts = str(profile["name"]).strip().split()
                             profile["first_name"] = parts[0] if parts else ""
                             profile["last_name"] = " ".join(parts[1:]) if len(parts) > 1 else ""
                         break
@@ -141,15 +153,15 @@ def resolve_candidate_resume_pdf(tailored_pdf: Optional[str] = None) -> Optional
         if p.is_file():
             return p.resolve()
 
+    env_resume = (os.getenv("CANDIDATE_RESUME_PATH") or "").strip()
     candidates = [
-        Path("Chinmay_Resume.pdf"),
-        Path("D:/Chinmay_Resume.pdf"),
+        Path(env_resume) if env_resume else None,
         Path("master_resume.pdf"),
         Path("builder/master_resume.pdf"),
         Path("tailored/master_resume.pdf"),
     ]
     for p in candidates:
-        if p.is_file():
+        if p and p.is_file():
             return p.resolve()
 
     # Search in tailored/ directory for any recent pdf
@@ -296,7 +308,8 @@ async def prep_greenhouse_form(
     for i in range(input_count):
         inp = inputs.nth(i)
         name_attr = (await inp.get_attribute("name") or "").lower()
-        id_attr = (await inp.get_attribute("id") or "").lower()
+        raw_id_attr = await inp.get_attribute("id") or ""
+        id_attr = raw_id_attr.lower()
 
         # Skip if already filled
         try:
@@ -321,7 +334,8 @@ async def prep_greenhouse_form(
             except Exception:
                 is_vis = True
             if is_vis:
-                label_el = page.locator(f"label[for='{id_attr}']") if id_attr else None
+                safe_for = raw_id_attr.replace("\\", "\\\\").replace("'", "\\'")
+                label_el = page.locator(f"label[for='{safe_for}']") if raw_id_attr else None
                 label_text = await label_el.inner_text() if label_el and await label_el.count() > 0 else ""
                 if not label_text:
                     label_text = name_attr
@@ -539,7 +553,7 @@ async def _launch_browser_session():
     # Local headful desktop session
     browser = await playwright.chromium.launch(
         headless=False,
-        args=["--start-maximized", "--disable-blink-features=AutomationControlled"],
+        args=["--start-maximized"],
     )
     return playwright, browser, None, "READY_LOCAL"
 

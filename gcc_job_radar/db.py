@@ -1,4 +1,6 @@
+import contextlib
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import os
@@ -79,8 +81,12 @@ def canonicalize_url(url: str) -> str:
 
 
 def make_job_key(job: JobPosting) -> str:
-    """Build unique canonical key for a posting across all ATS providers."""
-    return f"{job.provider.value}_{job.company.lower()}_{job.id}".strip()
+    """Build unique canonical key for a posting across all ATS providers without double-prefixing."""
+    raw_id = str(job.id).strip()
+    prefix = f"{job.provider.value}_{job.company.strip().lower()}_"
+    if raw_id.startswith(prefix):
+        return raw_id
+    return f"{prefix}{raw_id}".strip()
 
 
 def cleanup_duplicate_jobs(db_path: Optional[Path] = None) -> int:
@@ -430,7 +436,10 @@ def sync_dismissals_registry(db_path: Optional[Path] = None) -> int:
             comp = (j.get("company") or "").strip()
             title = (j.get("title") or "").strip()
             apply_url = canonicalize_url(j.get("apply_url") or "")
-            jid = j.get("id") or f"dismissed_{abs(hash((comp, title, apply_url)))}"
+            digest = hashlib.sha256(
+                f"{comp.lower()}|{title.lower()}|{apply_url.lower()}".encode("utf-8")
+            ).hexdigest()[:12]
+            jid = j.get("id") or f"dismissed_{digest}"
 
             # 1. Update any existing rows matching this URL, id, or (company, title)
             cursor.execute(
@@ -671,7 +680,7 @@ def filter_new_jobs(
 
     from gcc_job_radar.filters import is_date_expired
 
-    with sqlite3.connect(target_path) as conn:
+    with contextlib.closing(sqlite3.connect(target_path)) as conn:
         cursor = conn.cursor()
         cursor.execute(
             "SELECT id, lower(apply_url), lower(company), lower(title), lower(location), status FROM seen_jobs"
@@ -685,62 +694,62 @@ def filter_new_jobs(
         dismissed_urls = {r[1] for r in records if r[1] and r[5] and r[5].upper() in ("DISMISSED", "EXPIRED")}
         dismissed_semantic = {(r[2], r[3], r[4]) for r in records if r[5] and r[5].upper() in ("DISMISSED", "EXPIRED")}
 
-    new_jobs: list[JobPosting] = []
-    existing_jobs: list[JobPosting] = []
+        new_jobs: list[JobPosting] = []
+        existing_jobs: list[JobPosting] = []
 
-    for job in jobs:
-        clean_url = canonicalize_url(str(job.apply_url)).lower()
-        key = make_job_key(job)
-        sem_key = (
-            job.company.lower().strip(),
-            job.title.lower().strip(),
-            job.location.lower().strip(),
-        )
-        comp_lower = job.company.lower().strip()
-        title_lower = job.title.lower().strip()
-        loc_lower = job.location.lower().strip()
+        for job in jobs:
+            clean_url = canonicalize_url(str(job.apply_url)).lower()
+            key = make_job_key(job)
+            sem_key = (
+                job.company.lower().strip(),
+                job.title.lower().strip(),
+                job.location.lower().strip(),
+            )
+            comp_lower = job.company.lower().strip()
+            title_lower = job.title.lower().strip()
+            loc_lower = job.location.lower().strip()
 
-        # Fast-path: if this posting matches any dismissed or expired record, treat as existing (never resurface)
-        if key in dismissed_ids or clean_url in dismissed_urls or sem_key in dismissed_semantic:
-            existing_jobs.append(job)
-            continue
+            # Fast-path: if this posting matches any dismissed or expired record, treat as existing (never resurface)
+            if key in dismissed_ids or clean_url in dismissed_urls or sem_key in dismissed_semantic:
+                existing_jobs.append(job)
+                continue
 
-        # Fast-path: if this posting has an expired deadline, treat as existing
-        if (
-            getattr(job, "is_expired", False)
-            or (getattr(job, "status", "").upper() == "EXPIRED")
-            or (job.application_end_date and is_date_expired(job.application_end_date))
-        ):
-            existing_jobs.append(job)
-            continue
+            # Fast-path: if this posting has an expired deadline, treat as existing
+            if (
+                getattr(job, "is_expired", False)
+                or (getattr(job, "status", "").upper() == "EXPIRED")
+                or (job.application_end_date and is_date_expired(job.application_end_date))
+            ):
+                existing_jobs.append(job)
+                continue
 
-        cursor.execute(
-            """
-            SELECT id FROM seen_jobs
-            WHERE id = ?
-               OR lower(apply_url) = ?
-               OR (lower(company) = ? AND lower(title) = ? AND lower(location) = ?)
-               OR (lower(company) = ? AND lower(title) = ? AND (
-                   lower(location) = 'india' OR ? = 'india'
-                   OR lower(location) LIKE '%' || ? || '%'
-                   OR ? LIKE '%' || lower(location) || '%'
-               ))
-            LIMIT 1
-            """,
-            (
-                key, clean_url.lower(),
-                comp_lower, title_lower, loc_lower,
-                comp_lower, title_lower, loc_lower, loc_lower, loc_lower,
-            ),
-        )
+            cursor.execute(
+                """
+                SELECT id FROM seen_jobs
+                WHERE id = ?
+                   OR lower(apply_url) = ?
+                   OR (lower(company) = ? AND lower(title) = ? AND lower(location) = ?)
+                   OR (lower(company) = ? AND lower(title) = ? AND (
+                       lower(location) = 'india' OR ? = 'india'
+                       OR lower(location) LIKE '%' || ? || '%'
+                       OR ? LIKE '%' || lower(location) || '%'
+                   ))
+                LIMIT 1
+                """,
+                (
+                    key, clean_url.lower(),
+                    comp_lower, title_lower, loc_lower,
+                    comp_lower, title_lower, loc_lower, loc_lower, loc_lower,
+                ),
+            )
 
-        if cursor.fetchone() or key in seen_ids or clean_url in seen_urls or sem_key in seen_semantic:
-            existing_jobs.append(job)
-        else:
-            new_jobs.append(job)
-            seen_ids.add(key)
-            seen_urls.add(clean_url)
-            seen_semantic.add(sem_key)
+            if cursor.fetchone() or key in seen_ids or clean_url in seen_urls or sem_key in seen_semantic:
+                existing_jobs.append(job)
+            else:
+                new_jobs.append(job)
+                seen_ids.add(key)
+                seen_urls.add(clean_url)
+                seen_semantic.add(sem_key)
 
     return new_jobs, existing_jobs
 
@@ -867,77 +876,98 @@ def record_jobs(jobs: list[JobPosting], db_path: Optional[Path] = None) -> None:
                     else job.location
                 )
 
-                cursor.execute(
-                    """
-                    UPDATE seen_jobs SET
-                        last_seen_at = CURRENT_TIMESTAMP,
-                        company = ?,
-                        title = ?,
-                        location = ?,
-                        apply_url = ?,
-                        provider = ?,
-                        published_date = COALESCE(NULLIF(?, ''), published_date),
-                        application_start_date = COALESCE(NULLIF(?, ''), application_start_date),
-                        application_end_date = COALESCE(NULLIF(?, ''), application_end_date),
-                        is_active = ?,
-                        is_remote = ?,
-                        status = ?,
-                        direct_search_url = COALESCE(?, direct_search_url),
-                        relevance_score = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        job.company,
-                        job.title,
-                        target_loc,
-                        target_url,
-                        target_provider,
-                        job.published_date or "Active",
-                        start_d,
-                        end_d,
-                        target_is_active,
-                        1 if job.is_remote else 0,
-                        target_status,
-                        getattr(job, "direct_search_url", None),
-                        job_score,
-                        matched_id,
-                    ),
-                )
+                clean_comp = job.company.strip()
+                clean_title = job.title.strip()
+                clean_loc = (target_loc or job.location).strip()
+                try:
+                    cursor.execute(
+                        """
+                        UPDATE seen_jobs SET
+                            last_seen_at = CURRENT_TIMESTAMP,
+                            company = ?,
+                            title = ?,
+                            location = ?,
+                            apply_url = ?,
+                            provider = ?,
+                            published_date = COALESCE(NULLIF(?, ''), published_date),
+                            application_start_date = COALESCE(NULLIF(?, ''), application_start_date),
+                            application_end_date = COALESCE(NULLIF(?, ''), application_end_date),
+                            is_active = ?,
+                            is_remote = ?,
+                            status = ?,
+                            direct_search_url = COALESCE(?, direct_search_url),
+                            relevance_score = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            clean_comp,
+                            clean_title,
+                            clean_loc,
+                            target_url,
+                            target_provider,
+                            job.published_date or "Active",
+                            start_d,
+                            end_d,
+                            target_is_active,
+                            1 if job.is_remote else 0,
+                            target_status,
+                            getattr(job, "direct_search_url", None),
+                            job_score,
+                            matched_id,
+                        ),
+                    )
+                except sqlite3.IntegrityError:
+                    # Secondary unique index (company, title, location) matched another row; update timestamp safely.
+                    cursor.execute(
+                        """
+                        UPDATE seen_jobs SET
+                            last_seen_at = CURRENT_TIMESTAMP,
+                            apply_url = COALESCE(NULLIF(?, ''), apply_url),
+                            is_active = ?,
+                            relevance_score = ?
+                        WHERE id = ?
+                        """,
+                        (target_url, target_is_active, job_score, matched_id),
+                    )
             else:
                 target_status = "EXPIRED" if is_expired_job else (getattr(job, "status", None) or "NEW")
                 target_is_active = 0 if is_expired_job else 1
+                clean_comp = job.company.strip()
+                clean_title = job.title.strip()
+                clean_loc = job.location.strip()
 
-                cursor.execute(
-                    """
-                    INSERT INTO seen_jobs (
-                        id, company, title, location, apply_url, provider, published_date,
-                        application_start_date, application_end_date,
-                        is_active, is_remote, status, applied_at, notes, direct_search_url, relevance_score, first_seen_at, last_seen_at
-                    )
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-                    ON CONFLICT(id) DO UPDATE SET
-                        last_seen_at = CURRENT_TIMESTAMP,
-                        company = excluded.company,
-                        title = excluded.title,
-                        location = excluded.location,
-                        apply_url = excluded.apply_url,
-                        published_date = excluded.published_date,
-                        application_start_date = COALESCE(excluded.application_start_date, seen_jobs.application_start_date),
-                        application_end_date = COALESCE(excluded.application_end_date, seen_jobs.application_end_date),
-                        is_active = excluded.is_active,
-                        is_remote = excluded.is_remote,
-                        status = CASE
-                            WHEN seen_jobs.status IN ('APPLIED', 'INTERVIEWING', 'REJECTED') THEN seen_jobs.status
-                            ELSE excluded.status
-                        END,
-                        direct_search_url = COALESCE(excluded.direct_search_url, seen_jobs.direct_search_url),
-                        relevance_score = excluded.relevance_score
-                    """,
+                try:
+                    cursor.execute(
+                        """
+                        INSERT INTO seen_jobs (
+                            id, company, title, location, apply_url, provider, published_date,
+                            application_start_date, application_end_date,
+                            is_active, is_remote, status, applied_at, notes, direct_search_url, relevance_score, first_seen_at, last_seen_at
+                        )
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                        ON CONFLICT(id) DO UPDATE SET
+                            last_seen_at = CURRENT_TIMESTAMP,
+                            company = excluded.company,
+                            title = excluded.title,
+                            location = excluded.location,
+                            apply_url = excluded.apply_url,
+                            published_date = excluded.published_date,
+                            application_start_date = COALESCE(excluded.application_start_date, seen_jobs.application_start_date),
+                            application_end_date = COALESCE(excluded.application_end_date, seen_jobs.application_end_date),
+                            is_active = excluded.is_active,
+                            is_remote = excluded.is_remote,
+                            status = CASE
+                                WHEN seen_jobs.status IN ('APPLIED', 'INTERVIEWING', 'REJECTED', 'DISMISSED') THEN seen_jobs.status
+                                ELSE excluded.status
+                            END,
+                            direct_search_url = COALESCE(excluded.direct_search_url, seen_jobs.direct_search_url),
+                            relevance_score = excluded.relevance_score
+                        """,
                     (
                         job_key,
-                        job.company,
-                        job.title,
-                        job.location,
+                        clean_comp,
+                        clean_title,
+                        clean_loc,
                         clean_url,
                         job.provider.value,
                         job.published_date or "Active",
@@ -957,6 +987,21 @@ def record_jobs(jobs: list[JobPosting], db_path: Optional[Path] = None) -> None:
                         job_score,
                     ),
                 )
+                except sqlite3.IntegrityError:
+                    cursor.execute(
+                        """
+                        UPDATE seen_jobs SET
+                            last_seen_at = CURRENT_TIMESTAMP,
+                            apply_url = COALESCE(NULLIF(?, ''), apply_url),
+                            is_active = CASE
+                                WHEN status IN ('DISMISSED', 'EXPIRED') THEN is_active
+                                ELSE ?
+                            END,
+                            relevance_score = ?
+                        WHERE lower(company) = lower(?) AND lower(title) = lower(?) AND lower(location) = lower(?)
+                        """,
+                        (clean_url, target_is_active, job_score, clean_comp, clean_title, clean_loc),
+                    )
 
         conn.commit()
 
@@ -1437,14 +1482,14 @@ def mark_job_status(
             logger.debug("Turso status sync skipped/failed: %s", e)
 
         if status_norm == "DISMISSED":
-            jid = target_job.get("id") or str(target_rowid)
-            comp = str(target_job.get("company") or "")
-            prov = str(target_job.get("provider") or "")
-            record_dispatched_alert(jid, "telegram", db_path=db_path)
-            record_dispatched_alert(jid, "discord", db_path=db_path)
-            if comp and prov:
-                record_dispatched_alert(f"{prov}_{comp.lower()}_{jid}", "telegram", db_path=db_path)
-                record_dispatched_alert(f"{prov}_{comp.lower()}_{jid}", "discord", db_path=db_path)
+            jid = str(target_job.get("id") or target_rowid)
+            comp = str(target_job.get("company") or "").strip()
+            prov = str(target_job.get("provider") or "").strip()
+            expected_prefix = f"{prov}_{comp.lower()}_" if comp and prov else ""
+            full_key = jid if (not expected_prefix or jid.startswith(expected_prefix)) else f"{expected_prefix}{jid}"
+            for alert_key in dict.fromkeys([jid, full_key]):
+                record_dispatched_alert(alert_key, "telegram", db_path=db_path)
+                record_dispatched_alert(alert_key, "discord", db_path=db_path)
             save_dismissal_to_registry(job_dict=target_job, db_path=db_path)
 
         return cursor.rowcount > 0
@@ -1555,30 +1600,51 @@ def record_manual_job(
             cursor.execute(f"SELECT rowid AS numeric_id, * FROM {table_name} WHERE rowid = ?", (target_rowid,))
             return dict(cursor.fetchone())
 
-        # Otherwise insert fresh manual job
-        cursor.execute(
-            f"""
-            INSERT INTO seen_jobs (
-                id, company, title, location, apply_url, provider, published_date,
-                is_active, is_remote, status, applied_at, notes, direct_search_url,
-                relevance_score, first_seen_at, last_seen_at
+        # Otherwise insert fresh manual job safely (handle secondary unique index collision)
+        try:
+            cursor.execute(
+                f"""
+                INSERT INTO seen_jobs (
+                    id, company, title, location, apply_url, provider, published_date,
+                    is_active, is_remote, status, applied_at, notes, direct_search_url,
+                    relevance_score, first_seen_at, last_seen_at
+                )
+                VALUES (?, ?, ?, ?, ?, 'custom', 'Recent', ?, ?, ?, ?, ?, ?, 10, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+                """,
+                (
+                    manual_id,
+                    comp,
+                    tit,
+                    loc,
+                    clean_url,
+                    is_active_val,
+                    1 if "remote" in loc.lower() else 0,
+                    status_norm,
+                    applied_at,
+                    notes or ("Application recorded" if status_norm == "APPLIED" else None),
+                    apply_url,
+                ),
             )
-            VALUES (?, ?, ?, ?, ?, 'custom', 'Recent', ?, ?, ?, ?, ?, ?, 10, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
-            """,
-            (
-                manual_id,
-                comp,
-                tit,
-                loc,
-                clean_url,
-                is_active_val,
-                1 if "remote" in loc.lower() else 0,
-                status_norm,
-                applied_at,
-                notes or ("Application recorded" if status_norm == "APPLIED" else None),
-                apply_url,
-            ),
-        )
+        except sqlite3.IntegrityError:
+            cursor.execute(
+                """
+                UPDATE seen_jobs SET
+                    status = ?,
+                    applied_at = COALESCE(applied_at, ?),
+                    notes = COALESCE(?, notes),
+                    is_active = ?,
+                    last_seen_at = CURRENT_TIMESTAMP
+                WHERE lower(company) = lower(?) AND lower(title) = lower(?) AND lower(location) = lower(?)
+                """,
+                (status_norm, applied_at, notes, is_active_val, comp, tit, loc),
+            )
+            conn.commit()
+            cursor.execute(
+                "SELECT rowid AS numeric_id, * FROM seen_jobs WHERE lower(company) = lower(?) AND lower(title) = lower(?) AND lower(location) = lower(?) LIMIT 1",
+                (comp, tit, loc),
+            )
+            row = cursor.fetchone()
+            return dict(row) if row else {}
         conn.commit()
 
         cursor.execute(f"SELECT rowid AS numeric_id, * FROM seen_jobs WHERE id = ?", (manual_id,))
@@ -1977,7 +2043,8 @@ def is_email_seen(
     target_path = get_db_path(db_path)
     clean_u = str(uid).strip()
     keys = [f"{account}:{clean_u}"] if account else [clean_u]
-    if account and account.lower() == "chinmay8064@gmail.com":
+    legacy_acct = (os.getenv("LEGACY_EMAIL_USER") or os.getenv("EMAIL_USER") or "").strip().lower()
+    if account and legacy_acct and account.lower() == legacy_acct:
         keys.append(clean_u)
     with sqlite3.connect(target_path) as conn:
         cursor = conn.cursor()
@@ -2002,12 +2069,13 @@ def filter_unseen_email_uids(
 
     # Map candidate keys to check in DB
     # If account is given, check f"{account}:{u}".
-    # If account is chinmay8064@gmail.com, also check bare u for backward compatibility.
+    # For the primary legacy account (LEGACY_EMAIL_USER / EMAIL_USER), also check bare u for backward compatibility.
+    legacy_acct = (os.getenv("LEGACY_EMAIL_USER") or os.getenv("EMAIL_USER") or "").strip().lower()
     keys_to_uid: dict[str, str] = {}
     for u in clean_uids:
         if account:
             keys_to_uid[f"{account}:{u}"] = u
-            if account.lower() == "chinmay8064@gmail.com":
+            if legacy_acct and account.lower() == legacy_acct:
                 keys_to_uid[u] = u
         else:
             keys_to_uid[u] = u

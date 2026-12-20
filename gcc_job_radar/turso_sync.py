@@ -104,21 +104,25 @@ def _remote_schema_ready(client: Any) -> bool:
         return False
 
 
+_PRUNE_DISPATCHED_SQL = (
+    "DELETE FROM dispatched_alerts "
+    "WHERE job_id NOT IN (SELECT id FROM seen_jobs) "
+    "AND sent_at < datetime('now', '-7 days')"
+)
+_PRUNE_EMAILS_SQL = (
+    "DELETE FROM seen_emails "
+    "WHERE processed_at < datetime('now', '-60 days')"
+)
+
+
 def prune_local_sync_bloat(conn: sqlite3.Connection) -> int:
     """Prune orphaned dispatched_alerts and stale seen_emails locally before syncing."""
     cur = conn.cursor()
     pruned = 0
     try:
-        cur.execute(
-            """DELETE FROM dispatched_alerts
-               WHERE job_id NOT IN (SELECT id FROM seen_jobs)
-                 AND sent_at < datetime('now', '-7 days')"""
-        )
+        cur.execute(_PRUNE_DISPATCHED_SQL)
         pruned += max(0, cur.rowcount or 0)
-        cur.execute(
-            """DELETE FROM seen_emails
-               WHERE processed_at < datetime('now', '-60 days')"""
-        )
+        cur.execute(_PRUNE_EMAILS_SQL)
         pruned += max(0, cur.rowcount or 0)
         if pruned > 0:
             conn.commit()
@@ -126,6 +130,17 @@ def prune_local_sync_bloat(conn: sqlite3.Connection) -> int:
     except Exception as e:
         logger.debug(f"Local sync bloat pruning skipped: {e}")
     return pruned
+
+
+def _prune_remote_sync_bloat(client: Any) -> None:
+    """Mirror local bloat pruning onto Turso so pruned rows are not pulled back."""
+    try:
+        client.batch([
+            libsql_client.Statement(_PRUNE_DISPATCHED_SQL),
+            libsql_client.Statement(_PRUNE_EMAILS_SQL),
+        ])
+    except Exception as e:
+        logger.debug(f"Remote Turso bloat pruning skipped: {e}")
 
 
 def _filter_delta_rows(
@@ -138,8 +153,14 @@ def _filter_delta_rows(
     if not local_rows:
         return []
 
+    remote_query = f"SELECT * FROM {table}"
+    if table == "dispatched_alerts":
+        remote_query = "SELECT job_id, platform FROM dispatched_alerts"
+    elif table == "seen_emails":
+        remote_query = "SELECT uid FROM seen_emails"
+
     try:
-        res = client.execute(f"SELECT * FROM {table}")
+        res = client.execute(remote_query)
         remote_cols = list(getattr(res, "columns", []) or [])
         remote_rows = getattr(res, "rows", None)
         if not isinstance(remote_rows, (list, tuple)) or not remote_cols:
@@ -228,9 +249,11 @@ def push_to_turso(
     results: Dict[str, int] = {}
     conn = sqlite3.connect(resolved_path)
     try:
-        prune_local_sync_bloat(conn)
+        pruned_count = prune_local_sync_bloat(conn)
         if not _remote_schema_ready(client):
             init_turso_schema(client)
+        elif pruned_count > 0:
+            _prune_remote_sync_bloat(client)
 
         cur = conn.cursor()
 
@@ -326,9 +349,41 @@ def pull_from_turso(
 
             placeholders = ", ".join(["?"] * len(cols))
             col_names = ", ".join(cols)
-            insert_sql = f"INSERT OR REPLACE INTO {table} ({col_names}) VALUES ({placeholders})"
 
-            cur.executemany(insert_sql, [list(r) for r in rows])
+            if table in ("dispatched_alerts", "seen_emails", "apply_prep_attempts"):
+                insert_sql = f"INSERT OR IGNORE INTO {table} ({col_names}) VALUES ({placeholders})"
+                cur.executemany(insert_sql, [list(r) for r in rows])
+            elif table == "dormant_companies" and "company_name" in cols:
+                update_cols = [c for c in cols if c != "company_name"]
+                if update_cols:
+                    set_clause = ", ".join(f"{c} = excluded.{c}" for c in update_cols)
+                    upsert_sql = (
+                        f"INSERT INTO dormant_companies ({col_names}) VALUES ({placeholders}) "
+                        f"ON CONFLICT(company_name) DO UPDATE SET {set_clause}"
+                    )
+                else:
+                    upsert_sql = f"INSERT OR IGNORE INTO dormant_companies ({col_names}) VALUES ({placeholders})"
+                cur.executemany(upsert_sql, [list(r) for r in rows])
+            elif table == "seen_jobs" and "id" in cols:
+                # Preserve existing SQLite rowid (numeric_id) by using ON CONFLICT(id) DO UPDATE
+                # instead of INSERT OR REPLACE (which deletes & re-inserts colliding rows).
+                update_cols = [c for c in cols if c != "id"]
+                set_clause = ", ".join(f"{c} = excluded.{c}" for c in update_cols)
+                upsert_sql = (
+                    f"INSERT INTO seen_jobs ({col_names}) VALUES ({placeholders}) "
+                    f"ON CONFLICT(id) DO UPDATE SET {set_clause}"
+                )
+                for r in rows:
+                    try:
+                        cur.execute(upsert_sql, list(r))
+                    except sqlite3.IntegrityError:
+                        # Secondary unique index (lower(company), lower(title), lower(location)) matched a local row
+                        # under a different id; preserve existing local rowid and skip duplicate overwrite.
+                        continue
+            else:
+                insert_sql = f"INSERT OR REPLACE INTO {table} ({col_names}) VALUES ({placeholders})"
+                cur.executemany(insert_sql, [list(r) for r in rows])
+
             conn.commit()
             logger.info(f"Pulled {len(rows)} rows into local table '{table}' from Turso.")
     finally:
